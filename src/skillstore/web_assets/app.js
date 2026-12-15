@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const tabs = [...$('tabs').querySelectorAll('button')];
 let session, section, revision = 0, detail = 0;
+let hasProposalDraft;
 
 function el(tag, text, cls) {
   const n = document.createElement(tag);
@@ -99,9 +100,17 @@ $('connect').addEventListener('submit', async (e) => {
   }
 });
 $('disconnect').addEventListener('click', () => { reset(); $('token').focus(); });
-$('close').addEventListener('click', () => $('detail').close());
+function mayCloseDetail() {
+  if (session?.writing) return false;
+  return !hasProposalDraft?.() || window.confirm('Discard this unsent improvement proposal?');
+}
+$('close').addEventListener('click', () => { if (mayCloseDetail()) $('detail').close(); });
+$('detail').addEventListener('cancel', event => { if (!mayCloseDetail()) event.preventDefault(); });
 $('detail').addEventListener('close', () => {
-  if (!$('detail').open) { detail++; $('detail-content').replaceChildren(); $('detail-status').textContent = ''; }
+  if (!$('detail').open) {
+    hasProposalDraft = undefined;
+    detail++; $('detail-content').replaceChildren(); $('detail-status').textContent = '';
+  }
 });
 window.addEventListener('pagehide', reset);
 for (const tab of tabs) tab.addEventListener('click', () => navigate(tab.dataset.section));
@@ -703,6 +712,7 @@ function metadata(rows) {
 }
 
 async function openTrackedReview(item) {
+  hasProposalDraft = undefined;
   const active = session, version = ++detail;
   const dialog = $('detail'), view = $('detail-content'), status = $('detail-status');
   const current = () => session === active && version === detail && dialog.open;
@@ -789,6 +799,7 @@ function action(parent, label, fields, execute, tone = 'primary') {
   const details = el('details'), form = el('form', null, 'action');
   details.append(el('summary', label), form);
   const inputs = fields.map(spec => field(form, ...spec));
+  const defaults = inputs.map(input => input.value);
   for (const input of inputs) if (input.type === 'file') input.accept = '.tar.gz,.tgz';
   const confirm = field(form, 'Confirm this registry change', 'checkbox', true);
   const submit = el('button', label, tone);
@@ -800,6 +811,8 @@ function action(parent, label, fields, execute, tone = 'primary') {
     try { await execute(inputs.map((input) => input.type === 'file' ? input.files[0] : input.value.trim())); }
     finally { confirm.checked = false; submit.disabled = false; }
   });
+  return () => confirm.checked || inputs.some((input, i) =>
+    input.type === 'file' ? input.files.length > 0 : input.value !== defaults[i]);
 }
 
 async function openDetail(catalog, item, targetVersion = null) {
@@ -853,7 +866,7 @@ async function openDetail(catalog, item, targetVersion = null) {
       const bases = skill.versions.filter(release => ['reviewed', 'withdrawn'].includes(release.status));
       if (bases.length) {
         const reviewed = skill.latest_reviewed || bases[0].version;
-        action(view, 'Propose an improvement', [
+        hasProposalDraft = action(view, 'Propose an improvement', [
           ['Base release', 'select', true, bases.map(base => [base.version, `${base.version} · ${base.status}`]), reviewed],
           packageField, ['Rationale', 'textarea', true], ...provenanceFields,
         ], ([base_version, file, rationale, uri, sourceRevision]) => change('propose', async () => ({

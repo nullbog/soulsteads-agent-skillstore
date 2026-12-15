@@ -537,3 +537,83 @@ def test_browser_keyboard_focus_after_connect_and_filter(tmp_path, width):
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_browser_improvement_draft_requires_discard_confirmation(tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    archive = pkg.pack({'SKILL.md': (
+        b'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# Test skill\n', False
+    )})
+    store.submit(archive, '1.0.0', make_actor('author'), {})
+    store.review('sample-skill', '1.0.0', 'approve', make_actor('reviewer'))
+    author = add_token(store.root, 'author')
+    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with api.sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+                for width in (390, 1440):
+                    page = browser.new_page(viewport={'width': width, 'height': 844})
+                    page.set_default_timeout(5000)
+                    writes = []
+
+                    def record(request):
+                        if request.url.endswith('/v1/rpc') and request.post_data_json.get('method') == 'propose':
+                            writes.append(request)
+
+                    page.on('request', record)
+                    page.goto(f'http://127.0.0.1:{server.server_port}/')
+                    page.get_by_label('Skillstore access token').fill(author)
+                    page.get_by_role('button', name='Connect', exact=True).click()
+                    view = page.get_by_role('button', name='View skill')
+                    dialog = page.locator('#detail')
+
+                    def open_proposal():
+                        view.click()
+                        dialog.locator('summary', has_text='Propose an improvement').click()
+                        return dialog.locator('details[open]')
+
+                    form = open_proposal()
+                    rationale = form.get_by_label('Rationale')
+                    source = form.get_by_label('Source revision')
+                    package = form.get_by_label('Skill package')
+                    rationale.fill('Proposal draft to keep')
+                    source.fill('test-source')
+                    package.set_input_files({'name': 'draft.tar.gz', 'mimeType': 'application/gzip', 'buffer': archive})
+
+                    def check_draft():
+                        api.expect(dialog).to_be_visible()
+                        api.expect(rationale).to_have_value('Proposal draft to keep')
+                        api.expect(source).to_have_value('test-source')
+                        assert package.evaluate('input => input.files[0]?.name') == 'draft.tar.gz'
+
+                    for dismiss in (lambda: page.keyboard.press('Escape'),
+                                    lambda: dialog.get_by_role('button', name='Close', exact=True).click()):
+                        warnings = []
+
+                        def keep(alert):
+                            warnings.append(alert.message)
+                            alert.dismiss()
+
+                        page.once('dialog', keep)
+                        dismiss()
+                        assert warnings == ['Discard this unsent improvement proposal?']
+                        check_draft()
+
+                    page.once('dialog', lambda alert: alert.accept())
+                    page.keyboard.press('Escape')
+                    api.expect(dialog).not_to_be_visible()
+                    open_proposal()
+                    api.expect(rationale).to_have_value('')
+                    api.expect(source).to_have_value('')
+                    assert package.evaluate('input => input.files.length') == 0
+                    page.keyboard.press('Escape')
+                    api.expect(dialog).not_to_be_visible()
+                    assert not writes
+                    page.close()
+                browser.close()
+        finally:
+            server.shutdown()
+            worker.join()

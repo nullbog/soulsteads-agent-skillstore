@@ -537,3 +537,54 @@ def test_browser_keyboard_focus_after_connect_and_filter(tmp_path, width):
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_browser_mobile_release_upload_error_is_visible_and_retryable(tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = add_token(store.root, 'author')
+    bundle = pkg.pack({'SKILL.md': (
+        b'---\nname: sample-skill\ndescription: Upload fixture.\n---\n# Test skill\n', False
+    )})
+    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with api.sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+                page = browser.new_page(viewport={'width': 320, 'height': 660})
+                page.set_default_timeout(5000)
+                page.goto(f'http://127.0.0.1:{server.server_port}/')
+                page.get_by_label('Skillstore access token').fill(token)
+                page.get_by_role('button', name='Connect', exact=True).click()
+                page.locator('summary', has_text='Submit release candidate').click()
+                form = page.locator('#view details[open]')
+                package = form.get_by_label('Skill package')
+                version = form.get_by_label('Release version')
+                confirm = form.get_by_label('Confirm this registry change')
+                submit = form.get_by_role('button', name='Submit release candidate')
+                package.set_input_files({'name': 'candidate.tar.gz', 'mimeType': 'application/gzip',
+                                         'buffer': b'not a gzip archive'})
+                version.fill('2.0.0')
+                confirm.check()
+                submit.click()
+                feedback = form.get_by_role('alert')
+                api.expect(feedback).to_contain_text('Release candidate was not submitted:')
+                api.expect(feedback).to_contain_text('not a gzip file')
+                api.expect(feedback).to_be_in_viewport()
+                api.expect(feedback).to_be_focused()
+                api.expect(package).to_have_attribute('aria-describedby', 'release-upload-error')
+                api.expect(version).to_have_value('2.0.0')
+                assert package.evaluate('input => input.files[0]?.name') == 'candidate.tar.gz'
+                api.expect(submit).to_be_enabled()
+                package.set_input_files({'name': 'corrected.tar.gz', 'mimeType': 'application/gzip',
+                                         'buffer': bundle})
+                api.expect(feedback).not_to_be_visible()
+                confirm.check()
+                submit.click()
+                api.expect(page.locator('#status')).to_contain_text('sample-skill 2.0.0 submitted for review')
+                assert store.release('sample-skill', '2.0.0')['status'] == 'pending'
+                browser.close()
+        finally:
+            server.shutdown()
+            worker.join()

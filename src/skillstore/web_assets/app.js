@@ -212,7 +212,7 @@ function provenance(uri, revision) {
 
 function releaseUpload(view, active, current, status, revisionCounter) {
   action(view, 'Submit release candidate', [packageField, ['Release version', 'text', true],
-    ...provenanceFields, ['Changelog', 'textarea']], async ([file, version, uri, revision, changelog]) => {
+    ...provenanceFields, ['Changelog', 'textarea']], async ([file, version, uri, revision, changelog], {showError}) => {
     if (!current() || active.writing) return;
     active.writing = true;
     status.textContent = 'Submitting package…';
@@ -228,9 +228,13 @@ function releaseUpload(view, active, current, status, revisionCounter) {
           status.textContent = `${result.name} ${result.version} submitted for review. Select Include unreviewed to find it.`;
         }
       }
-    } catch (error) { if (current()) status.textContent = error.message; }
-    finally { active.writing = false; }
-  });
+    } catch (error) {
+      if (current()) {
+        status.textContent = '';
+        showError(`Release candidate was not submitted: ${error.message}`);
+      }
+    } finally { active.writing = false; }
+  }, 'primary', {errorId: 'release-upload-error'});
 }
 
 async function downloadBundle(active, current, method, params, filename, status) {
@@ -785,19 +789,37 @@ async function openTrackedReview(item) {
   }
 }
 
-function action(parent, label, fields, execute, tone = 'primary') {
+function action(parent, label, fields, execute, tone = 'primary', {errorId} = {}) {
   const details = el('details'), form = el('form', null, 'action');
   details.append(el('summary', label), form);
   const inputs = fields.map(spec => field(form, ...spec));
   for (const input of inputs) if (input.type === 'file') input.accept = '.tar.gz,.tgz';
   const confirm = field(form, 'Confirm this registry change', 'checkbox', true);
   const submit = el('button', label, tone);
+  let error;
+  if (errorId) {
+    error = el('p', null, 'action-error');
+    error.id = errorId;
+    error.role = 'alert';
+    error.tabIndex = -1;
+    error.hidden = true;
+    form.append(error);
+    submit.setAttribute('aria-describedby', errorId);
+    for (const input of inputs) if (input.type === 'file') input.setAttribute('aria-describedby', errorId);
+    form.addEventListener('change', () => { error.hidden = true; error.textContent = ''; });
+  }
+  const showError = text => {
+    error.textContent = text;
+    error.hidden = false;
+    if (document.activeElement === document.body || document.activeElement === submit) error.focus();
+  };
   form.append(submit); parent.append(details);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!confirm.checked || submit.disabled || !form.reportValidity()) return;
     submit.disabled = true;
-    try { await execute(inputs.map((input) => input.type === 'file' ? input.files[0] : input.value.trim())); }
+    if (error) { error.hidden = true; error.textContent = ''; }
+    try { await execute(inputs.map((input) => input.type === 'file' ? input.files[0] : input.value.trim()), {showError}); }
     finally { confirm.checked = false; submit.disabled = false; }
   });
 }

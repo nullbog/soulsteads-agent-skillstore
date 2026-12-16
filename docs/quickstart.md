@@ -1,0 +1,136 @@
+# Skillstore quickstart
+
+[Back to Skillstore](../README.md)
+
+Work through a local example using a disposable directory. No model account,
+agent harness, or other Soulsteads tool is required.
+
+## Install Skillstore
+
+For a published build, see the [v0.2.0 release](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/v0.2.0)
+and its [quickstart](https://github.com/soulsteads/soulsteads-agent-skillstore/blob/v0.2.0/README.md#quickstart).
+The browser dashboard is available on `main` and is not included in v0.2.0.
+See [support and release checks](support.md) for platform and version details.
+
+## Install from source
+
+Prefer Docker or Podman? See the [container deployment guide](containers.md).
+
+From a checkout of the revision you want to try, with Python 3.11 or later:
+
+```sh
+uv tool install .
+```
+
+Alternatively, run `python3 -m pip install .` in an activated virtual environment.
+No model account or harness is needed for the quickstart.
+
+The canonical command is `soulsteads-skillstore`. `skillstore` remains an
+explicit compatibility alias for existing Hermes and MCP configurations; update
+new scripts and service units to the canonical name.
+
+### Debian package
+
+For Debian 13 or later, build a binary package from a clean checkout with
+`uv` and `dpkg-deb` available. This does not install the package or activate a
+service:
+
+```sh
+scripts/build-deb.sh --out-dir ./dist/debian
+```
+
+The command builds the wheel from source, installs its payload under
+`/usr/lib/python3/dist-packages` in `soulsteads-agent-skillstore`, generates
+both `soulsteads-skillstore` and the `skillstore` compatibility alias, preserves
+the bundled skills and Hermes plugins, and smoke-tests extracted bytes with an
+isolated `HOME` and `PYTHONPATH`. The package depends on Python 3.11+ and
+PyYAML; its isolated CLI smoke test also requires the system Python `yaml`
+module (install Debian's `python3-yaml` when building locally). Git-backed skill
+commands are a Debian `Recommends`.
+
+The Debian version is derived from the built wheel's release version. It
+preserves prerelease and epoch ordering; Python local version labels (such as
+`+local`) are not supported for Debian builds. Epochs appear as `%3a` in artifact
+filenames and `:` in package metadata.
+
+## Quickstart
+
+Publish and install a sample skill, then recover it without the registry.
+Run both blocks in the same shell. They work in a disposable directory and
+leave your harness configuration untouched. The `--actor` names in this local
+example are labels, not authentication. For separate permissions, see
+[shared registries](usage.md#shared-registries).
+
+```sh
+set -eu
+work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
+cd "$work"
+mkdir demo-skill
+cat > demo-skill/SKILL.md <<'EOF'
+---
+name: demo-skill
+description: Summarize a short note in one sentence.
+---
+Read the note and write one sentence that preserves its main point.
+EOF
+
+# Create a registry, submit the package, and approve the exact version.
+soulsteads-skillstore init ./registry --reviewer demo-reviewer
+soulsteads-skillstore --store ./registry --actor demo-author submit ./demo-skill 1.0.0 \
+  --source https://example.org/demo-skills.git --revision quickstart-v1
+soulsteads-skillstore --store ./registry --actor demo-reviewer review demo-skill 1.0.0 approve \
+  --note 'Reviewed the demonstration instructions'
+
+# Discover the release, preview the file changes, and install it.
+soulsteads-skillstore --store ./registry search demo-skill
+soulsteads-skillstore --store ./registry inspect demo-skill --version 1.0.0
+soulsteads-skillstore --store ./registry preview demo-skill --version 1.0.0 --target ./skills
+soulsteads-skillstore --store ./registry install demo-skill --version 1.0.0 --target ./skills
+soulsteads-skillstore status --target ./skills
+```
+
+`status` now shows `demo-skill` at version `1.0.0` with a clean receipt. The
+installed instructions are in `skills/demo-skill/SKILL.md`. Installation copies
+files; it does not execute them. For a real package, record the actual source
+URL and an immutable revision.
+
+### Remove and restore offline
+
+Remove the active copy, then restore it from the local snapshot. Neither command
+needs access to the registry:
+
+```sh
+soulsteads-skillstore uninstall demo-skill --target ./skills
+soulsteads-skillstore rollback demo-skill 1.0.0 --target ./skills
+soulsteads-skillstore status --target ./skills
+```
+
+Keep the skill root and its sibling `.skillstore-skills` together for recovery.
+Only the active copy is installed in the skill root.
+
+## Use with a harness
+
+- [Choose a native target](usage.md#native-targets) for Codex, Claude Code,
+  Hermes, OpenClaw, OpenCode, or Pi. Use explicit `--target` for a standalone
+  Soulsteads Harness or another operator-configured skill root.
+- [Configure the stdio MCP server](usage.md#mcp) in a compatible harness.
+- [Connect over Streamable HTTP](usage.md#connect-directly-over-streamable-http) for authenticated, read-only catalog access.
+  Skillstore does not edit native configuration or grant execution permissions.
+- [Connect Hermes to a shared registry](usage.md#hermes-with-a-remote-registry-and-local-backups)
+  over stdio MCP and enable private skills-only backups on the agent host.
+- [Use the native Hermes Skillstore plugin](usage.md#native-hermes-skillstore-plugin)
+  to find, preview, and install reviewed skills without MCP.
+- [Submit skill updates through MCP](usage.md#contribute-a-skill-through-mcp)
+  from an explicitly configured staging directory. Approval stays separate.
+- [Track skills from Git](usage.md#track-skills-from-git) using an offline
+  checkout or a hosted HTTPS repository. Submit exact committed versions for review.
+- [Install the native Hermes backup plugin](usage.md#native-hermes-backup-plugin)
+  to back up a profile's skills and restore them into a separate directory.
+- [Import into a tracked Soulsteads Agent Home](usage.md#tracked-agent-homes)
+  through Home's native import. Skillstore does not manage the tracked lifecycle.
+
+See the [operator guide](usage.md) for updates, proposals, local edits,
+backups, and migration, and [support and release checks](support.md) for
+the exact versions tested and the limits of those checks.
+

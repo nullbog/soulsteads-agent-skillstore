@@ -1,6 +1,6 @@
 # Operator guide
 
-Start with the [quickstart](../README.md#quickstart) for a disposable local
+Start with the [quickstart](quickstart.md) for a disposable local
 registry and a first install. For tested versions, see [support](support.md).
 
 ## Choose the workflow before running a command

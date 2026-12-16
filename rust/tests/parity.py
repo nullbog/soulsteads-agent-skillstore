@@ -530,8 +530,10 @@ def candidate_cli_workflow(driver: Path) -> None:
         else:
             raise AssertionError("Python did not stop at the proposal journal")
         events = json.loads((root / ".transaction.json").read_text())["events"]
-        recovery = json.loads(call(driver, "recover-proposal-fixture", str(root)))
-        assert recovery["proposal"] == py.proposal(staged["id"]) and recovery["release"] == py.release("demo", "4.0.0")
+        recovered = cmd("inspect", "demo", "--version", "4.0.0")
+        assert recovered == py.release("demo", "4.0.0")
+        assert py.proposal(staged["id"])["status"] == "accepted"
+        assert not (root / ".transaction.json").exists()
         for event in events:
             assert sum(row["event_id"] == event["event_id"] for row in py.audit(limit=0)) == 1
         assert cmd("verify") == py.verify()
@@ -560,6 +562,90 @@ def candidate_cli_workflow(driver: Path) -> None:
         assert cmd("verify") == py.verify()
         from skillstore.targets import plan_target
         assert cmd("target", "--harness", "codex", "--scope", "project", "--root", str(base)) == plan_target("codex", "project", str(base))
+
+
+def native_reopen_and_migration(driver: Path) -> None:
+    native = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-native-reopen-") as temp:
+        base = Path(temp)
+        root = base / "new" / "parents" / "registry"
+        empty = base / "existing"
+        empty.mkdir(mode=0o750)
+        initial_inode = empty.stat().st_ino
+        for location in (empty, root):
+            info = json.loads(call(native, "init", str(location), "--reviewer", "reviewer"))
+            assert info["location"] == str(location)
+            assert LocalStore(location).verify()["ok"]
+        assert empty.stat().st_ino == initial_inode and stat.S_IMODE(empty.stat().st_mode) == 0o750
+        files = {"SKILL.md": (b"---\nname: demo\ndescription: Recovery regression\n---\nExample\n", False)}
+        archive = package.pack(files)
+        local = LocalStore(root)
+        path = root / ".transaction.json"
+        original_sync = LocalStore._sync_submission_root
+
+        def stop_submit(store, phase):
+            if phase == "journal":
+                raise OSError("fixture interrupted submission")
+            return original_sync(store, phase)
+
+        with patch.object(LocalStore, "_sync_submission_root", stop_submit):
+            try:
+                local.submit(archive, "1.0.0", make_actor("author"))
+            except OSError as exc:
+                assert "fixture interrupted" in str(exc)
+            else:
+                raise AssertionError("fixture did not interrupt submission")
+        event = json.loads(path.read_bytes())["event_id"]
+        cmd = lambda *args: json.loads(call(native, "--store", str(root), *args))
+        assert cmd("inspect", "demo", "--version", "1.0.0")["status"] == "pending"
+        assert not path.exists()
+        assert sum(row["event_id"] == event for row in local.audit(limit=0)) == 1
+
+        original_recover = LocalStore._recover
+
+        def stop_review(store):
+            if path.exists():
+                raise OSError("fixture interrupted review")
+            return original_recover(store)
+
+        with patch.object(LocalStore, "_recover", stop_review):
+            try:
+                local.review("demo", "1.0.0", "approve", make_actor("reviewer"), "Fixture")
+            except OSError as exc:
+                assert "fixture interrupted" in str(exc)
+            else:
+                raise AssertionError("fixture did not interrupt review")
+        event = json.loads(path.read_bytes())["events"][0]["event_id"]
+        assert cmd("inspect", "demo", "--version", "1.0.0")["status"] == "reviewed"
+        assert not path.exists()
+        assert sum(row["event_id"] == event for row in local.audit(limit=0)) == 1
+        assert cmd("verify") == local.verify()
+
+        # The CLI never silently drops or overwrites an unknown journal.
+        path.write_bytes(b'{"foreign_format":true}')
+        path.chmod(0o600)
+        before = (root / "audit.jsonl").read_bytes()
+        refusal = subprocess.run([str(native), "--store", str(root), "verify"],
+                                 capture_output=True, timeout=30)
+        assert refusal.returncode and not refusal.stdout
+        assert path.read_bytes() == b'{"foreign_format":true}'
+        assert (root / "audit.jsonl").read_bytes() == before
+        path.unlink()
+
+        target = base / "skills"
+        installation = Installation(target)
+        installation.install(local, "demo", "1.0.0")
+        installation.external.rename(installation.legacy)
+        inode = (installation.legacy / "lock").stat().st_ino
+        durable = (installation.legacy / "state.json").read_bytes()
+        expected = {"target": str(target), "state": str(installation.external)}
+        assert cmd("migrate-state", "--target", str(target)) == expected
+        assert cmd("migrate-state", "--target", str(target)) == expected
+        assert not installation.legacy.exists()
+        assert (installation.external / "lock").stat().st_ino == inode
+        assert (installation.external / "state.json").read_bytes() == durable
+        assert cmd("status", "--target", str(target)) == Installation(target).status()
+        assert package.read_tree(target / "demo") == files
 
 
 def managed_install_parity(driver: Path) -> None:
@@ -1393,6 +1479,8 @@ def main() -> None:
             print("PASS: opt-in MCP contribution and backup work, and the service dry-run is private and loopback-only")
             candidate_cli_workflow(driver)
             print("PASS: native candidate CLI lifecycle with Python verification")
+            native_reopen_and_migration(driver)
+            print("PASS: CLI replays authentic interrupted journals, adopts safe roots, and migrates legacy targets")
         managed_install_parity(driver)
         print("PASS: Rust and Python share managed installs and can roll back each other’s updates offline")
         rust_review_workflow(driver)

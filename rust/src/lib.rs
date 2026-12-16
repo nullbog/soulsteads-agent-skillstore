@@ -5,6 +5,8 @@
 pub mod contribution;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod recovery;
 #[cfg(unix)]
 pub mod service;
 
@@ -25,6 +27,8 @@ pub mod http_transport;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod init;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod init_cli;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod install_layout;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod managed_install;
@@ -37,6 +41,8 @@ pub mod mcp_skills;
 pub mod mcp_stdio;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod metadata_journal;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod migrate_state;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod native_service;
 pub mod package;

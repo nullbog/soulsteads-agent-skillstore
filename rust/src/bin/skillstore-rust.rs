@@ -13,8 +13,9 @@ const HELP: &str = "Skillstore Rust candidate (local catalog and managed targets
 Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service] COMMAND
 Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, proposals, proposal-diff
 Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
-Linux experimental transports: serve, token, revoke, mcp.
-The released Python CLI still provides complete remote, proposal, tracked write, and service behavior.";
+Registry access: serve, token, revoke, mcp, tracked.
+Operations: service, migrate-state, submit-git, git-status, backup-hermes, restore-hermes, tracking.
+The Rust candidate does not replace the released Python CLI.";
 
 #[derive(Debug)]
 struct Failure {
@@ -267,7 +268,16 @@ impl Global {
         )?))
     }
     fn registry(&self) -> Result<Registry> {
-        Ok(Registry::open(self.store()?)?)
+        let path = std::path::Path::new(self.store()?);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            return skillstore_port::recovery::open(path).map_err(|err| match err {
+                skillstore_port::recovery::ReopenError::Registry(error) => error.into(),
+                skillstore_port::recovery::ReopenError::Recovery(error) => error.into(),
+            });
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        Ok(Registry::open(path)?)
     }
 }
 
@@ -447,12 +457,13 @@ fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             Ok(json!(global.registry()?.audit(50)?))
         }
         "init" | "submit" | "review" | "withdraw" | "propose" | "decide" | "install"
-        | "preview" | "rollback" | "status" | "uninstall" | "session-begin" | "session-end" => {
+        | "preview" | "rollback" | "status" | "uninstall" | "session-begin" | "session-end"
+        | "migrate-state" => {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             return linux_command(global, cmd, args);
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             Err(Failure::usage(
-                "this candidate command currently requires Linux",
+                "this candidate command currently requires Linux or macOS",
             ))
         }
         _ => Err(Failure::usage(format!(
@@ -463,7 +474,7 @@ fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
-    use skillstore_port::{init, managed_install, submission};
+    use skillstore_port::{init, init_cli, managed_install, migrate_state, submission};
     let (valued, toggles, n): (&[&str], &[&str], usize) = match cmd {
         "init" => (&["reviewer"], &[], 1),
         "submit" => (&["source", "revision", "changelog"], &[], 2),
@@ -479,6 +490,7 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         ),
         "status" => (&["target", "harness", "scope", "root"], &["no-recover"], 0),
         "rollback" => (&["target", "harness", "scope", "root"], &[], 2),
+        "migrate-state" => (&["target", "harness", "scope", "root"], &[], 0),
         "uninstall" | "session-begin" | "session-end" => {
             (&["target", "harness", "scope", "root"], &[], 1)
         }
@@ -567,20 +579,27 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             return Ok(remote.call(method, params)?);
         }
     }
+    if matches!(
+        cmd,
+        "submit" | "review" | "withdraw" | "propose" | "decide" | "install" | "preview"
+    ) {
+        // Match the supported CLI's normal local-registry open and recovery.
+        // The low-level Registry reader itself remains strictly read-only.
+        global.registry()?;
+    }
     match cmd {
         "init" => {
             let reviewers = opts
                 .values
                 .get("reviewer")
                 .ok_or_else(|| Failure::usage("--reviewer is required"))?;
-            let mut config = init::init(&p[0], reviewers, &global.actor, &global.kind).map_err(
-                |err| match err {
+            let mut config = init_cli::init(&p[0], reviewers, &global.actor, &global.kind)
+                .map_err(|err| match err {
                     init::InitError::AlreadyExists | init::InitError::UnsafeParent => {
                         Failure::new("conflict", 3, err.to_string())
                     }
                     _ => Failure::io(err),
-                },
-            )?;
+                })?;
             config["location"] = json!(std::fs::canonicalize(&p[0]).map_err(Failure::io)?);
             config["skills"] = json!(0);
             config["server_version"] = json!(env!("CARGO_PKG_VERSION"));
@@ -666,6 +685,19 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         "uninstall" => Ok(managed_install::uninstall(target()?, &p[0])?),
         "session-begin" => Ok(managed_install::session_begin(target()?, &p[0])?),
         "session-end" => Ok(managed_install::session_end(target()?, &p[0])?),
+        "migrate-state" => {
+            use migrate_state::MigrationError as E;
+            let report = migrate_state::migrate_state(target()?).map_err(|error| {
+                let detail = error.to_string();
+                match error {
+                    E::NoState => Failure::new("not_found", 7, detail),
+                    E::InvalidTarget => Failure::usage(detail),
+                    E::Io(..) | E::PublishedButNotSynced(_) => Failure::io(detail),
+                    _ => Failure::new("conflict", 3, detail),
+                }
+            })?;
+            Ok(json!(report))
+        }
         _ => Err(Failure::usage("unsupported command")),
     }
 }
@@ -784,6 +816,7 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                     let bundle = skillstore_port::remote_client::encode_package(&bytes);
                     Ok(Some(remote_store.call("submit", json!({"package_b64":bundle,"version":version,"source":source,"changelog":changelog}))?))
                 } else {
+                    global.registry()?;
                     Ok(Some(skillstore_port::submission::submit_local(
                         global.store()?,
                         &bytes,

@@ -96,7 +96,7 @@ fn create_directory(dir: &impl AsFd, name: &str) -> Result<OwnedFd, InitError> {
     Ok(fd)
 }
 
-fn first_records(
+pub(crate) fn first_records(
     reviewers: &[String],
     actor: &str,
     actor_kind: &str,
@@ -150,6 +150,20 @@ pub fn init(
         .unwrap_or(Path::new("."));
     let parent = fs::open(parent_path, directory_flags(), Mode::empty())
         .map_err(stage_io("open existing registry parent"))?;
+    init_at(&parent, destination, reviewers, actor, actor_kind)
+}
+
+pub(crate) fn init_at(
+    parent: &impl AsFd,
+    destination: &std::ffi::OsStr,
+    reviewers: &[String],
+    actor: &str,
+    actor_kind: &str,
+) -> Result<Value, InitError> {
+    let uid = geteuid();
+    if uid.as_raw() == 0 {
+        return Err(InitError::PrivilegedCaller);
+    }
     let metadata = fs::fstat(&parent).map_err(stage_io("inspect registry parent"))?;
     if metadata.st_uid != uid.as_raw() || metadata.st_mode & 0o022 != 0 {
         return Err(InitError::UnsafeParent);

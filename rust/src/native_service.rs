@@ -46,7 +46,7 @@ pub fn serve(
         .ok_or_else(|| io::Error::other("registry path is not UTF-8"))?
         .to_owned();
     let version = env!("CARGO_PKG_VERSION");
-    let info = Registry::open(&root)?.info(&location, version)?;
+    let info = crate::recovery::open(&root)?.info(&location, version)?;
     let store_id = info["store_id"]
         .as_str()
         .ok_or_else(|| io::Error::other("registry has no store id"))?
@@ -89,7 +89,7 @@ pub fn serve_mcp(
     };
     use std::sync::Arc;
     let root = root.as_ref().canonicalize()?;
-    Registry::open(&root)?;
+    crate::recovery::open(&root)?;
     let catalog_root = root.clone();
     let skills_root = root.clone();
     let skills: Option<Arc<Dispatcher>> = enable_skills.then(|| {

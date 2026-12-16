@@ -7,7 +7,11 @@
 //! diagnostics can differ.
 //! The separate MCP YAML 1.2 projection is not implemented by this reader.
 
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{
+    alphabet::STANDARD,
+    engine::{general_purpose::GeneralPurpose, DecodePaddingMode},
+    Engine,
+};
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
 use regex::Regex;
@@ -94,6 +98,44 @@ impl Frontmatter {
             _ => unreachable!("only hashable keys survive construction"),
         })
     }
+}
+
+fn binary_scalar(text: &str) -> Result<Vec<u8>, String> {
+    if !text.is_ascii() {
+        return Err(yaml_error("failed to convert base64 data into ascii"));
+    }
+    // PyYAML's safe constructor calls b64decode(validate=False). Existing
+    // valid metadata can contain whitespace or other ignored ASCII. A complete
+    // padded group ends the encoding; incomplete groups still fail.
+    let mut symbols = Vec::with_capacity(text.len());
+    let mut pads = 0;
+    for byte in text.bytes() {
+        match byte {
+            b'=' if symbols.len() % 4 >= 2 => {
+                pads += 1;
+                if symbols.len() % 4 + pads == 4 {
+                    break;
+                }
+            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => {
+                symbols.push(byte);
+                pads = 0;
+            }
+            _ => {}
+        }
+    }
+    if symbols.len() % 4 != 0 && symbols.len() % 4 + pads != 4 {
+        return Err(yaml_error("failed to decode base64 data"));
+    }
+    const DECODER: GeneralPurpose = GeneralPurpose::new(
+        &STANDARD,
+        base64::engine::general_purpose::GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(DecodePaddingMode::RequireNone),
+    );
+    DECODER
+        .decode(symbols)
+        .map_err(|_| yaml_error("failed to decode base64 data"))
 }
 
 fn binary_repr(bytes: &[u8]) -> String {
@@ -329,17 +371,7 @@ fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Node, 
         "timestamp" => Atom::Timestamp(timestamp(&text)?),
         "merge" => Atom::Merge,
         "value" => Atom::Value,
-        "binary" => {
-            if !text.is_ascii() {
-                return Err(yaml_error("failed to convert base64 data into ascii"));
-            }
-            let compact: Vec<_> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-            Atom::Binary(
-                STANDARD
-                    .decode(compact)
-                    .map_err(|_| yaml_error("failed to decode base64 data"))?,
-            )
-        }
+        "binary" => Atom::Binary(binary_scalar(&text)?),
         other => {
             return Err(yaml_error(format!(
                 "unsupported tag '{TAG_PREFIX}{other}' for a scalar"
@@ -652,6 +684,23 @@ mod tests {
             .unwrap()
             .0
     }
+    #[test]
+    fn binary_scalars_match_safe_loader_padding_and_ascii_handling() {
+        for (encoded, decoded) in [
+            ("YQ==", b"a".as_slice()),
+            ("=YR= =ignored", b"a"),
+            ("Y!WI=", b"ab"),
+            ("YQ=I=", b"a\x02"),
+            ("YWJj", b"abc"),
+            ("-", b""),
+        ] {
+            assert_eq!(binary_scalar(encoded).unwrap(), decoded, "{encoded}");
+        }
+        for invalid in ["YQ", "YQ=", "Y", "YéQ=="] {
+            assert!(binary_scalar(invalid).is_err());
+        }
+    }
+
     #[test]
     fn pyyaml_safe_loader_scalar_types_and_collection_shape() {
         let f = parse("name: demo\ndescription: 1e3\nlicense: 012\ncompatibility: 2026-01-02\nmetadata: {n: No, hops: 1:20}\nallowed-tools: [42, true, {}]");

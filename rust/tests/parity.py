@@ -370,6 +370,17 @@ def cli_diagnostics_parity(driver: Path) -> None:
                 assert result.returncode == 2 and not result.stdout
                 assert "error:" in result.stderr and "soulsteads-skillstore" in result.stderr
         assert not (base / "not-created").exists()
+        fixture = base / "source"
+        fixture.mkdir()
+        (fixture / "SKILL.md").write_text("---\nname: order-fixture\ndescription: Test order\n---\nBody\n")
+        for relative in ("z", "a/last", "a/nested/check", "a-/early"):
+            path = fixture / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("plain text")
+            path.chmod(0o700)
+        old = subprocess.run([*python, "validate", str(fixture)], env=env, capture_output=True,
+                             text=True, check=True, timeout=10)
+        assert json.loads(call(native, "validate", str(fixture))) == json.loads(old.stdout)
 
 
 def private_listener_parity(driver: Path) -> None:
@@ -1210,7 +1221,7 @@ def package_validation_parity(driver: Path) -> None:
          None),
         ({"SKILL.md": (b"---\nfirst: &a {name: a, description: first}\nsecond: &b {name: b, description: second}\n<<: [*a, *b]\nname: first-definition\nname: demo\nmetadata: &m {self: *m}\n1: number\ntrue: overwrite-number\n---\nBody\n", False)}, None),
         ({"SKILL.md": (b"---\nname: demo\ndescription: 1e3\nlicense: 012\ncompatibility: 2026-01-02\n---\nBody\n", False)}, None),
-        ({"SKILL.md": (b"---\nname: demo\ndescription: Fixture\nmetadata: {encoded: !!binary YQ==}\n!!binary Yic=: value\n!!binary AP8K: second\n---\nBody\n", False)}, None),
+        ({"SKILL.md": (b"---\nname: demo\ndescription: Fixture\nmetadata: {encoded: !!binary YQ==}\n!!binary Yic=: value\n!!binary AP8K: second\n!!binary '=YR= =ignored': ignored characters\n---\nBody\n", False)}, None),
         ({"SKILL.md": (b"---\nname: demo\ndescription: !!binary Wmk=\nmetadata:\n  value: !!binary |\n    YWJj\n    ZGVm\n---\nBody\n", False)}, None),
         ({"SKILL.md": (b"---\nname: demo\ndescription: Fixture\nmetadata: {precise: -340282366920938463463374607431768211456}\n340282366920938463463374607431768211456: decimal\n0x100000000000000000000000000000000: hexadecimal\n3.402823669209385e+38: float-overwrites-int\n---\nBody\n", False)}, None),
         ({"SKILL.md": (fixed + b"x\n" * 501, False)}, None),

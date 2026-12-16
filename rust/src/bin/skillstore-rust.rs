@@ -254,7 +254,7 @@ impl Global {
             })?;
         if path.starts_with("http://") || path.starts_with("https://") {
             return Err(Failure::usage(
-                "remote stores still require the released Python CLI",
+                "this command requires a local registry directory",
             ));
         }
         Ok(path)
@@ -415,8 +415,23 @@ fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             let opts = Options::parse(args, &[], &[])?;
             opts.arity(1, 1)?;
             let tree = read_cli_tree(&opts.positionals[0])?;
-            let report =
-                validation::validate(tree.iter().map(|(path, file)| (path.as_str(), file)), None);
+            // The Python directory reader visits files in each directory
+            // before recursing into its sorted children. Keep the same
+            // user-visible warning order without changing archive ordering.
+            let mut ordered: Vec<_> = tree.iter().collect();
+            let parent = |path: &String| path.rfind('/').unwrap_or(0);
+            ordered.sort_unstable_by(|(left, _), (right, _)| {
+                left[..parent(left)]
+                    .split('/')
+                    .cmp(right[..parent(right)].split('/'))
+                    .then_with(|| left.cmp(right))
+            });
+            let report = validation::validate(
+                ordered
+                    .into_iter()
+                    .map(|(path, file)| (path.as_str(), file)),
+                None,
+            );
             if !report.ok {
                 return Err(Failure::validation(
                     "package validation failed",

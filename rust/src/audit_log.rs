@@ -156,7 +156,7 @@ impl Snapshot {
             if !entry.is_object() {
                 return Err(AuditLogError::Invalid("audit entry must contain an object"));
             }
-            if entry.get("event_id").and_then(Value::as_str) == Some(id) {
+            if id.is_some() && entry.get("event_id").and_then(Value::as_str) == id {
                 if found.is_some() {
                     return Err(AuditLogError::Invalid(
                         "submission audit event id is not unique",
@@ -199,19 +199,21 @@ fn hash_matches(entry: &Value) -> bool {
         .is_ok_and(|hash| entry.get("hash").and_then(Value::as_str) == Some(hash.as_str()))
 }
 
-fn validate_expected(event: &Value) -> Result<&str, AuditLogError> {
+fn validate_expected(event: &Value) -> Result<Option<&str>, AuditLogError> {
     let invalid = || AuditLogError::Invalid("invalid expected submission audit event");
     let body = event.as_object().ok_or_else(invalid)?;
-    let id = body
-        .get("event_id")
-        .and_then(Value::as_str)
-        .filter(|id| {
-            id.len() == 32
+    let id = match body.get("event_id") {
+        Some(Value::Null) => None,
+        Some(Value::String(id))
+            if id.len() == 32
                 && id
                     .bytes()
-                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-        })
-        .ok_or_else(invalid)?;
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) =>
+        {
+            Some(id.as_str())
+        }
+        _ => return Err(invalid()),
+    };
     let actor = body
         .get("actor")
         .and_then(Value::as_object)
@@ -235,6 +237,11 @@ pub fn sync_matching_submission_audit(
     locked_root: &impl AsFd,
     expected: &Value,
 ) -> Result<bool, AuditLogError> {
+    if validate_expected(expected)?.is_none() {
+        return Err(AuditLogError::Invalid(
+            "a matching audit receipt requires an event ID",
+        ));
+    }
     let snapshot = Snapshot::read(locked_root)?;
     let (found, _) = snapshot.scan(expected)?;
     if found.is_some() {

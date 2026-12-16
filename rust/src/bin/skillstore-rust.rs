@@ -81,6 +81,18 @@ impl From<skillstore_port::submission::PrepareError> for Failure {
         let msg = err.to_string();
         match err {
             P::BadPackage(_) => Self::new("validation_failed", 2, msg),
+            P::Proposal(cause) => {
+                use skillstore_port::proposal_policy::ProposalError as P2;
+                match *cause {
+                    P2::Permission(_) => Self::new("permission_denied", 6, msg),
+                    P2::Conflict(_) => Self::new("conflict", 3, msg),
+                    P2::Integrity(_) => Self::new("integrity_error", 4, msg),
+                    P2::NotReviewed(_) => Self::new("not_reviewed", 5, msg),
+                    P2::Package { .. } => Self::new("validation_failed", 2, msg),
+                    P2::Validation { report, .. } => Self::validation(msg, json!(report), false),
+                    _ => Self::usage(msg),
+                }
+            }
             P::InvalidPackage(report) => Self::validation(msg, json!(report), false),
             P::Review(cause) => match *cause {
                 R::Usage(_) => Self::usage(msg),
@@ -353,8 +365,8 @@ fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             opts.arity(0, 0)?;
             Ok(json!(global.registry()?.audit(50)?))
         }
-        "init" | "submit" | "review" | "withdraw" | "install" | "preview" | "rollback"
-        | "status" | "uninstall" | "session-begin" | "session-end" => {
+        "init" | "submit" | "review" | "withdraw" | "propose" | "decide" | "install"
+        | "preview" | "rollback" | "status" | "uninstall" | "session-begin" | "session-end" => {
             #[cfg(target_os = "linux")]
             return linux_command(global, cmd, args);
             #[cfg(not(target_os = "linux"))]
@@ -376,6 +388,8 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         "submit" => (&["source", "revision", "changelog"], &[], 2),
         "review" => (&["note"], &[], 3),
         "withdraw" => (&["reason"], &[], 2),
+        "propose" => (&["base-version", "rationale"], &[], 2),
+        "decide" => (&["version", "note"], &[], 2),
         "install" => (&["target", "version", "harness", "scope", "root"], &[], 1),
         "preview" => (
             &["target", "version", "harness", "scope", "root"],
@@ -464,6 +478,32 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             "withdraw",
             opts.require("reason")?,
         )?),
+        "propose" => {
+            let tree = package_tree::read_tree(&p[1]).map_err(Failure::io)?;
+            let archive = package::pack(&tree).map_err(Failure::io)?;
+            let actor = json!({"actor": global.actor,"kind":global.kind,"authenticated":false});
+            Ok(skillstore_port::proposal_store::propose(
+                std::path::Path::new(global.store()?),
+                &p[0],
+                opts.require("base-version")?,
+                &actor,
+                opts.require("rationale")?,
+                &archive,
+                None,
+            )?)
+        }
+        "decide" => {
+            let actor = json!({"actor": global.actor,"kind":global.kind,"authenticated":false});
+            Ok(skillstore_port::proposal_store::decide(
+                std::path::Path::new(global.store()?),
+                &p[0],
+                &p[1],
+                opts.get("version"),
+                &actor,
+                opts.require("note")?,
+                None,
+            )?)
+        }
         "install" => Ok(managed_install::install(
             target()?,
             global.store()?,

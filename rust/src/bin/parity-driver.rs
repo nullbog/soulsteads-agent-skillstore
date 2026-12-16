@@ -96,6 +96,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             std::io::stdout().lock().write_all(&intent.encode()?)?;
         }
         #[cfg(target_os = "linux")]
+        [cmd, registry] if cmd == "recover-proposal-fixture" => {
+            println!(
+                "{}",
+                json!(skillstore_port::proposal_store::recover(Path::new(
+                    registry
+                ))?)
+            );
+        }
+        #[cfg(target_os = "linux")]
         [cmd, journal] if cmd == "inspect-metadata-journal" => {
             let mut raw = Vec::new();
             use skillstore_port::metadata_journal::{MetadataJournal, MAX_METADATA_JOURNAL};

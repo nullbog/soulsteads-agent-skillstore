@@ -290,6 +290,41 @@ def candidate_cli_workflow(driver: Path) -> None:
         assert error["error"] == "usage_error" and error["report"] == py.verify()
         own.write_bytes(original)
         assert py.verify()["ok"]
+
+        rust_source = base / "rust-proposal"
+        rust_proposed_files = {"SKILL.md": (b"---\nname: demo\ndescription: Rust proposal fixture\n---\nNative proposal\n", False)}
+        package.write_tree(rust_proposed_files, rust_source)
+        proposal = cmd("--actor", "author", "propose", "demo", str(rust_source), "--base-version", "2.0.0", "--rationale", "Native fixture")
+        assert proposal == py.proposal(proposal["id"])
+        self_review = subprocess.run([str(cli), "--store", str(root), "--actor", "author", "decide", proposal["id"], "accept",
+                                      "--version", "3.0.0", "--note", "Not allowed"], capture_output=True, text=True, timeout=30)
+        assert self_review.returncode == 6 and not self_review.stdout
+        decided = cmd("--actor", "reviewer", "decide", proposal["id"], "accept", "--version", "3.0.0", "--note", "Approved")
+        assert decided["proposal"] == py.proposal(proposal["id"])
+        assert decided["release"] == py.release("demo", "3.0.0")
+        assert package.unpack(py.package("demo", "3.0.0")) == rust_proposed_files
+        assert cmd("--actor", "reviewer", "decide", pending["id"], "reject", "--note", "Not applicable")["release"] is None
+
+        original_recover = LocalStore._recover
+        files = {"SKILL.md": (b"---\nname: demo\ndescription: Interrupted proposal fixture\n---\nBody\n", False)}
+        staged = py.propose(package.pack(files), "demo", make_actor("author"), "Python staged", "3.0.0")
+        def interrupt(store):
+            if (root / ".transaction.json").exists():
+                raise OSError("fixture interrupted at proposal decision journal")
+            return original_recover(store)
+        try:
+            with patch.object(LocalStore, "_recover", interrupt):
+                py.decide_proposal(staged["id"], "accept", make_actor("reviewer"), "Fixture", "4.0.0")
+        except OSError as exc:
+            assert "fixture interrupted" in str(exc)
+        else:
+            raise AssertionError("Python did not stop at the proposal journal")
+        events = json.loads((root / ".transaction.json").read_text())["events"]
+        recovery = json.loads(call(driver, "recover-proposal-fixture", str(root)))
+        assert recovery["proposal"] == py.proposal(staged["id"]) and recovery["release"] == py.release("demo", "4.0.0")
+        for event in events:
+            assert sum(row["event_id"] == event["event_id"] for row in py.audit(limit=0)) == 1
+        assert cmd("verify") == py.verify()
         from skillstore.targets import plan_target
         assert cmd("target", "--harness", "codex", "--scope", "project", "--root", str(base)) == plan_target("codex", "project", str(base))
 

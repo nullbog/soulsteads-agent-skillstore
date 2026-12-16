@@ -43,6 +43,7 @@ pub enum PrepareError {
     Audit(crate::audit_log::AuditLogError),
     Metadata(crate::metadata_journal::JournalError),
     Review(Box<crate::review_policy::ReviewError>),
+    Proposal(Box<crate::proposal_policy::ProposalError>),
     Json(serde_json::Error),
 }
 
@@ -60,25 +61,26 @@ impl fmt::Display for PrepareError {
             Self::Audit(err) => fmt::Display::fmt(err, f),
             Self::Metadata(err) => fmt::Display::fmt(err, f),
             Self::Review(err) => fmt::Display::fmt(err, f),
+            Self::Proposal(err) => fmt::Display::fmt(err, f),
             Self::Json(err) => fmt::Display::fmt(err, f),
         }
     }
 }
 impl Error for PrepareError {}
 
-fn phase(phase: &'static str) -> impl FnOnce(Errno) -> PrepareError {
+pub(crate) fn phase(phase: &'static str) -> impl FnOnce(Errno) -> PrepareError {
     move |err| PrepareError::Io(phase, err.into())
 }
 
-fn directory_flags() -> OFlags {
+pub(crate) fn directory_flags() -> OFlags {
     OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW
 }
 
-fn open_dir(parent: &impl AsFd, name: &str) -> Result<OwnedFd, Errno> {
+pub(crate) fn open_dir(parent: &impl AsFd, name: &str) -> Result<OwnedFd, Errno> {
     fs::openat(parent, name, directory_flags(), Mode::empty())
 }
 
-fn private_regular(parent: &impl AsFd, name: &str) -> Result<OwnedFd, PrepareError> {
+pub(crate) fn private_regular(parent: &impl AsFd, name: &str) -> Result<OwnedFd, PrepareError> {
     let fd = fs::openat(
         parent,
         name,
@@ -101,7 +103,7 @@ fn private_regular(parent: &impl AsFd, name: &str) -> Result<OwnedFd, PrepareErr
     Ok(fd)
 }
 
-fn read_bounded(fd: OwnedFd, maximum: usize) -> Result<Vec<u8>, PrepareError> {
+pub(crate) fn read_bounded(fd: OwnedFd, maximum: usize) -> Result<Vec<u8>, PrepareError> {
     let mut bytes = Vec::new();
     File::from(fd)
         .take((maximum + 1) as u64)
@@ -115,7 +117,7 @@ fn read_bounded(fd: OwnedFd, maximum: usize) -> Result<Vec<u8>, PrepareError> {
     Ok(bytes)
 }
 
-fn write_new(parent: &impl AsFd, name: &str, bytes: &[u8]) -> Result<(), PrepareError> {
+pub(crate) fn write_new(parent: &impl AsFd, name: &str, bytes: &[u8]) -> Result<(), PrepareError> {
     let fd = fs::openat(
         parent,
         name,
@@ -131,7 +133,7 @@ fn write_new(parent: &impl AsFd, name: &str, bytes: &[u8]) -> Result<(), Prepare
         .map_err(|e| PrepareError::Io("sync staged registry file", e))
 }
 
-fn reject_existing(
+pub(crate) fn reject_existing(
     parent: &impl AsFd,
     name: &str,
     reason: &'static str,
@@ -166,14 +168,14 @@ fn incoming_release_must_be_absent(
     )
 }
 
-fn random_event_id() -> Result<String, PrepareError> {
+pub(crate) fn random_event_id() -> Result<String, PrepareError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|_| PrepareError::Refused("could not obtain an event id"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn timestamp() -> String {
+pub(crate) fn timestamp() -> String {
     let now = time::OffsetDateTime::now_utc();
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
@@ -451,7 +453,7 @@ fn open_or_create_dir(
     }
 }
 
-fn versions_at(
+pub(crate) fn versions_at(
     root: &impl AsFd,
     name: &str,
     create: bool,
@@ -474,7 +476,10 @@ fn directory_exists(parent: &impl AsFd, name: &str) -> Result<bool, PrepareError
     }
 }
 
-fn journal_bytes(root: &impl AsFd, limit: usize) -> Result<Option<Vec<u8>>, PrepareError> {
+pub(crate) fn journal_bytes(
+    root: &impl AsFd,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, PrepareError> {
     match fs::statat(root, JOURNAL, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => Ok(None),
         Err(err) => Err(phase("inspect the submission journal")(err)),

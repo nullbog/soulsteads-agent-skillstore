@@ -180,6 +180,23 @@ impl From<crate::submission::PrepareError> for RpcError {
         let text = err.to_string();
         match err {
             P::BadPackage(_) => Self::new(422, "validation_failed", text),
+            P::Proposal(cause) => {
+                use crate::proposal_policy::ProposalError as P2;
+                match *cause {
+                    P2::Permission(_) => Self::forbidden(text),
+                    P2::Conflict(_) => Self::new(409, "conflict", text),
+                    P2::Integrity(_) => Self::new(500, "integrity_error", text),
+                    P2::NotReviewed(_) => Self::new(409, "not_reviewed", text),
+                    P2::Package { .. } => Self::new(422, "validation_failed", text),
+                    P2::Validation { report, .. } => {
+                        let mut error = Self::new(422, "validation_failed", text);
+                        error.body["report"] = json!(report);
+                        error
+                    }
+                    _ => Self::usage(text),
+                }
+            }
+
             P::InvalidPackage(report) => {
                 let mut error = Self::new(422, "validation_failed", text);
                 error.body["report"] = json!(report);
@@ -266,6 +283,61 @@ pub fn native_http(
         return tracked(root, location, version, actor, method, params);
     }
     match method {
+        "propose" | "decide_proposal" => {
+            let actor = actor
+                .as_ref()
+                .ok_or_else(|| RpcError::forbidden(format!("{method} requires an access token")))?;
+            let actor = json!({"actor": actor.actor, "kind": actor.kind, "authenticated": true});
+            if method == "propose" {
+                known(
+                    method,
+                    params,
+                    &[
+                        "package_b64",
+                        "skill",
+                        "rationale",
+                        "base_version",
+                        "source",
+                    ],
+                )?;
+                let skill = string(params, "skill")?;
+                let blob = STANDARD
+                    .decode(string(params, "package_b64")?)
+                    .map_err(|_| RpcError::usage("package_b64 is not valid base64"))?;
+                let latest;
+                let base = match optional(params, "base_version")? {
+                    Some(version) => version,
+                    None => {
+                        latest = Registry::open(root)?.latest_reviewed(skill)?;
+                        latest["version"].as_str().ok_or_else(RpcError::internal)?
+                    }
+                };
+                Ok(crate::proposal_store::propose(
+                    root,
+                    skill,
+                    base,
+                    &actor,
+                    string(params, "rationale")?,
+                    &blob,
+                    params.get("source"),
+                )?)
+            } else {
+                known(
+                    method,
+                    params,
+                    &["proposal_id", "decision", "note", "version", "changelog"],
+                )?;
+                Ok(crate::proposal_store::decide(
+                    root,
+                    string(params, "proposal_id")?,
+                    string(params, "decision")?,
+                    optional(params, "version")?,
+                    &actor,
+                    optional(params, "note")?.unwrap_or(""),
+                    optional(params, "changelog")?,
+                )?)
+            }
+        }
         "submit" | "review" | "withdraw" => {
             let actor = actor
                 .as_ref()

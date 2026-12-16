@@ -28,6 +28,8 @@ pub mod package;
 pub mod package_stage;
 pub mod package_tree;
 pub mod proposal_policy;
+#[cfg(target_os = "linux")]
+pub mod proposal_store;
 pub mod recorded_version;
 pub mod registry;
 pub mod review_policy;

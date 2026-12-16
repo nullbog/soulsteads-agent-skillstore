@@ -8,7 +8,7 @@ second Skillstore service.
 
 This first slice covers in-memory package interchange, file manifests and tree
 digests, strict sorting of new release versions, and integer-only audit event
-hashes (not journal I/O). Rust can also read an exact version's release record from a
+hashes (not journal I/O). Rust can also read an exact or latest reviewed release from a
 Python-created local registry without modifying it. On Linux, Rust can also
 initialize a new registry that Python then verifies and uses for submission,
 review, and installation. Tree identity is based on
@@ -18,7 +18,7 @@ driver is internal and does not replace the Skillstore CLI.
 | Area | Required before switching |
 | --- | --- |
 | Package and versions | Match remaining TAR compatibility and limits, metadata, validation and diff reports, filesystem I/O, legacy reads, and documented errors |
-| Registry | Beyond exact-version reads: public search and latest version, legacy reads, compatible writes and locks, review, proposals, import/export, and recovery |
+| Registry | Beyond exact and latest approved reads: public search, legacy reads, compatible writes and locks, review, proposals, import/export, and recovery |
 | Installed skills | Receipts, session holds and locks, preview, install/update, rollback and recovery |
 | Private skills | Tracking and Hermes backups, scoped private SQLite revision history, and release-ticket reconciliation |
 | Interfaces | CLI options, JSON, exit codes, HTTP, MCP stdio and Streamable HTTP, real browser workflows, and native integrations |

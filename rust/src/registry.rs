@@ -1,4 +1,4 @@
-//! Read-only exact release inspection for a Python-created local registry.
+//! Read-only release inspection for a Python-created local registry.
 //!
 //! This is not a registry implementation or a recovery engine. It opens an
 //! existing registry under a shared lock, refuses pending transactions, and
@@ -22,6 +22,7 @@ pub enum RegistryError {
     InvalidVersion,
     Busy,
     PendingTransaction,
+    NoReviewedRelease,
     NotFound(&'static str),
     InvalidRecord(&'static str),
     Io(&'static str, std::io::Error),
@@ -38,6 +39,7 @@ impl fmt::Display for RegistryError {
             Self::PendingTransaction => {
                 f.write_str("registry transaction pending; use the Python registry to recover it")
             }
+            Self::NoReviewedRelease => f.write_str("skill has no reviewed release"),
             Self::NotFound(path) => write!(f, "registry entry not found: {path}"),
             Self::InvalidRecord(path) => write!(f, "invalid registry record: {path}"),
             Self::Io(path, error) => write!(f, "cannot read registry entry {path}: {error}"),
@@ -169,6 +171,69 @@ impl Registry {
                 return Err(RegistryError::InvalidRecord("release.json"));
             }
             Ok(record)
+        })
+    }
+
+    /// Match Python's default selection on ordinary ASCII-version registries:
+    /// prefer the highest reviewed stable version, falling back to prereleases.
+    /// A directory without a release record does not participate.
+    pub fn latest_reviewed(&self, name: &str) -> Result<Value, RegistryError> {
+        if !valid_name(name) {
+            return Err(RegistryError::InvalidName);
+        }
+        self.with_read_lock(|root| {
+            let skills = directory_at(root, "skills", "skills")?;
+            let skill = directory_at(&skills, name, "skill")?;
+            let versions = directory_at(&skill, "versions", "versions")?;
+            let entries = fs::Dir::read_from(&versions).map_err(|e| access_error("versions", e))?;
+            let mut best: Option<((bool, crate::version::Version), Value)> = None;
+            for entry in entries {
+                let entry = entry.map_err(|e| access_error("versions", e))?;
+                let component = entry.file_name();
+                if component.to_bytes().starts_with(b".") {
+                    continue;
+                }
+                let candidate =
+                    match fs::openat(&versions, component, directory_flags(), Mode::empty()) {
+                        Ok(dir) => dir,
+                        Err(Errno::NOTDIR) => {
+                            let stat = fs::statat(&versions, component, AtFlags::SYMLINK_NOFOLLOW)
+                                .map_err(|e| access_error("version", e))?;
+                            if fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::Symlink {
+                                return Err(RegistryError::InvalidRecord("version"));
+                            }
+                            continue;
+                        }
+                        Err(e) => return Err(access_error("version", e)),
+                    };
+                let record = match object_at(&candidate, "release.json") {
+                    Ok(record) => record,
+                    Err(RegistryError::NotFound(_)) => continue,
+                    Err(e) => return Err(e),
+                };
+                let version = component
+                    .to_str()
+                    .map_err(|_| RegistryError::InvalidRecord("version"))?;
+                if record.get("name").and_then(Value::as_str) != Some(name)
+                    || record.get("version").and_then(Value::as_str) != Some(version)
+                {
+                    return Err(RegistryError::InvalidRecord("release.json"));
+                }
+                let parsed = crate::version::Version::parse(version)
+                    .map_err(|_| RegistryError::InvalidVersion)?;
+                match record.get("status").and_then(Value::as_str) {
+                    Some("reviewed") => {
+                        let key = (!parsed.is_prerelease(), parsed);
+                        if best.as_ref().is_none_or(|(other, _)| key > *other) {
+                            best = Some((key, record));
+                        }
+                    }
+                    Some("pending" | "withdrawn") => {}
+                    _ => return Err(RegistryError::InvalidRecord("release.json")),
+                }
+            }
+            best.map(|(_, record)| record)
+                .ok_or(RegistryError::NoReviewedRelease)
         })
     }
 

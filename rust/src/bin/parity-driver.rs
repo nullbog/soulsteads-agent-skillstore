@@ -26,6 +26,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 skillstore_port::init::init(path, reviewers, actor, actor_kind)?
             );
         }
+        [cmd, path, name] if cmd == "latest-reviewed" => {
+            let registry = skillstore_port::registry::Registry::open(path)?;
+            println!("{}", registry.latest_reviewed(name)?);
+        }
         [cmd, path, name, version] if cmd == "read-release" => {
             let registry = skillstore_port::registry::Registry::open(path)?;
             println!("{}", registry.release(name, version)?);

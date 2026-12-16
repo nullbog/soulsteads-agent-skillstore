@@ -108,6 +108,39 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
 
 
+def latest_registry_parity(driver: Path) -> None:
+    fixture = {"SKILL.md": (b"---\nname: demo\ndescription: Review fixture\n---\nDemo\n", False)}
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-latest-") as temp:
+        root = Path(temp) / "registry"
+        registry = LocalStore.init(root, ["reviewer"])
+        author, reviewer = make_actor("author"), make_actor("reviewer")
+        for version in ("3.0.0-rc.2", "3.0.0-rc.10", "1.0.0", "2.0.0", "4.0.0"):
+            registry.submit(package.pack(fixture), version, author, {
+                "uri": "https://example.org/skills.git", "revision": "synthetic-fixture",
+            })
+
+        def assert_latest(version):
+            current = json.loads(call(driver, "latest-reviewed", str(root), "demo"))
+            assert current == registry.release("demo") and current["version"] == version
+
+        declined = subprocess.run(
+            [str(driver), "latest-reviewed", str(root), "demo"], text=True,
+            capture_output=True, timeout=30,
+        )
+        assert declined.returncode != 0 and not declined.stdout and "NoReviewedRelease" in declined.stderr
+        for version in ("3.0.0-rc.2", "3.0.0-rc.10"):
+            registry.review("demo", version, "approve", reviewer, "Fixture")
+        assert_latest("3.0.0-rc.10")
+        registry.review("demo", "1.0.0", "approve", reviewer, "Fixture")
+        assert_latest("1.0.0")
+        registry.review("demo", "2.0.0", "approve", reviewer, "Fixture")
+        assert_latest("2.0.0")
+        registry.withdraw("demo", "2.0.0", reviewer, "Fixture")
+        assert_latest("1.0.0")
+        registry.withdraw("demo", "1.0.0", reviewer, "Fixture")
+        assert_latest("3.0.0-rc.10")
+
+
 def fresh_registry_parity(driver: Path) -> None:
     fixture = {
         "SKILL.md": (b"---\nname: demo\ndescription: Registry fixture\n---\n# Demo\n", False),
@@ -220,6 +253,8 @@ def main() -> None:
     if sys.platform.startswith("linux") and os.geteuid() != 0:
         fresh_registry_parity(driver)
         print("PASS: Python verifies, reviews, and installs from a Rust-initialized registry")
+    latest_registry_parity(driver)
+    print("PASS: Rust and Python choose the same latest reviewed release")
     registry_read_parity(driver)
     print("PASS: Rust reads unchanged Python release records at all three review states")
 

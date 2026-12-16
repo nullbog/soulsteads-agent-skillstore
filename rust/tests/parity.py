@@ -364,9 +364,18 @@ def cli_diagnostics_parity(driver: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="skillstore-cli-diagnostics-") as temp:
         base = Path(temp)
         root = base / "registry"
-        LocalStore.init(root, ["reviewer"])
+        local = LocalStore.init(root, ["reviewer"])
+        fixture_files = {"SKILL.md": (b"---\nname: known\ndescription: Lookup fixture\n---\nBody\n", False)}
+        local.submit(package.pack(fixture_files), "1.0.0", make_actor("author"))
         store = ["--store", str(root)]
         for args in (
+            [*store, "inspect", "missing"],
+            [*store, "inspect", "missing", "--version", "1.0.0"],
+            [*store, "inspect", "Bad Name"],
+            [*store, "inspect", "known", "--version", "2.0.0"],
+            [*store, "diff", "known", "1.0.0", "2.0.0"],
+            [*store, "preview", "missing", "--target", str(base / "target")],
+            [*store, "proposal-diff", "missing-proposal"],
             ["validate", str(base / "missing-directory")],
             [*store, "review", "missing", "1.0.0", "approve", "--note", "Fixture"],
             [*store, "withdraw", "missing", "1.0.0", "--reason", "Fixture"],

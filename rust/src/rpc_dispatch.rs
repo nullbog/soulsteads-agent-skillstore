@@ -33,7 +33,9 @@ impl From<RegistryError> for RpcError {
             RegistryError::InvalidName | RegistryError::InvalidVersion => {
                 Self::usage(err.to_string())
             }
-            RegistryError::NotFound(_) => Self::new(404, "not_found", err.to_string()),
+            RegistryError::NotFound(_) | RegistryError::LookupNotFound(_) => {
+                Self::new(404, "not_found", err.to_string())
+            }
             RegistryError::Busy | RegistryError::PendingTransaction => {
                 Self::new(409, "conflict", err.to_string())
             }
@@ -586,7 +588,11 @@ fn tracked(
                     json!({"base": {"version": version, "digest":latest["digest"]},
                         "diff": crate::diff::diff_trees(&old, &files, &format!("{}@{version}", submission.name), &format!("tracked-{id}"))})
                 }
-                Err(RegistryError::NotFound(_) | RegistryError::NoReviewedRelease) => Value::Null,
+                Err(
+                    RegistryError::NotFound(_)
+                    | RegistryError::LookupNotFound(_)
+                    | RegistryError::NoReviewedRelease,
+                ) => Value::Null,
                 Err(err) => return Err(err.into()),
             };
             Ok(

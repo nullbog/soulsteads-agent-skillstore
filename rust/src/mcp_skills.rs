@@ -31,7 +31,9 @@ fn usage(message: &str) -> CallError {
 
 fn normalize_error(error: RegistryError) -> CallError {
     match error {
-        RegistryError::NotFound(_) | RegistryError::NoReviewedRelease => CallError::NotFound,
+        RegistryError::NotFound(_)
+        | RegistryError::LookupNotFound(_)
+        | RegistryError::NoReviewedRelease => CallError::NotFound,
         _ => CallError::Unavailable,
     }
 }

@@ -27,6 +27,7 @@ pub enum RegistryError {
     Tree(crate::package_tree::TreeError),
     Catalog(crate::catalog::CatalogError),
     NotFound(&'static str),
+    LookupNotFound(String),
     InvalidRecord(&'static str),
     Io(&'static str, std::io::Error),
 }
@@ -47,6 +48,7 @@ impl fmt::Display for RegistryError {
             Self::Catalog(error) => fmt::Display::fmt(error, f),
             Self::NoReviewedRelease => f.write_str("skill has no reviewed release"),
             Self::NotFound(path) => write!(f, "registry entry not found: {path}"),
+            Self::LookupNotFound(message) => f.write_str(message),
             Self::InvalidRecord(path) => write!(f, "invalid registry record: {path}"),
             Self::Io(path, error) => write!(f, "cannot read registry entry {path}: {error}"),
         }
@@ -133,9 +135,23 @@ fn valid_version(version: &str) -> bool {
     crate::recorded_version::RecordedVersion::parse(version).is_ok()
 }
 
+fn no_skill(name: &str) -> RegistryError {
+    RegistryError::LookupNotFound(format!(
+        "no skill named {} in the store",
+        crate::validation::repr(name)
+    ))
+}
+
+fn missing_as(error: RegistryError, message: impl FnOnce() -> RegistryError) -> RegistryError {
+    match error {
+        RegistryError::NotFound(_) => message(),
+        other => other,
+    }
+}
+
 fn validate_release_path(name: &str, version: &str) -> Result<(), RegistryError> {
     if !valid_name(name) {
-        return Err(RegistryError::InvalidName);
+        return Err(no_skill(name));
     }
     if !valid_version(version) {
         return Err(RegistryError::InvalidVersion);
@@ -149,10 +165,19 @@ fn open_release(
     version: &str,
 ) -> Result<(OwnedFd, Value), RegistryError> {
     let skills = directory_at(root, "skills", "skills")?;
-    let skill = directory_at(&skills, name, "skill")?;
-    let versions = directory_at(&skill, "versions", "versions")?;
-    let release = directory_at(&versions, version, "version")?;
-    let record = object_at(&release, "release.json")?;
+    let skill =
+        directory_at(&skills, name, "skill").map_err(|e| missing_as(e, || no_skill(name)))?;
+    let versions = directory_at(&skill, "versions", "versions")
+        .map_err(|e| missing_as(e, || no_skill(name)))?;
+    let no_version = || {
+        RegistryError::LookupNotFound(format!(
+            "skill {} has no version {version}",
+            crate::validation::repr(name)
+        ))
+    };
+    let release =
+        directory_at(&versions, version, "version").map_err(|e| missing_as(e, no_version))?;
+    let record = object_at(&release, "release.json").map_err(|e| missing_as(e, no_version))?;
     if record.get("name").and_then(Value::as_str) != Some(name)
         || record.get("version").and_then(Value::as_str) != Some(version)
     {
@@ -280,9 +305,12 @@ fn proposal_tree(root: &OwnedFd, id: &str) -> Result<(Value, crate::package::Tre
     if !proposal_id_valid(id) {
         return Err(RegistryError::InvalidName);
     }
-    let proposals = directory_at(root, "proposals", "proposals")?;
-    let dir = directory_at(&proposals, id, "proposal")?;
-    let record = object_at(&dir, "proposal.json")?;
+    let no_proposal =
+        || RegistryError::LookupNotFound(format!("no proposal {}", crate::validation::repr(id)));
+    let proposals =
+        directory_at(root, "proposals", "proposals").map_err(|e| missing_as(e, no_proposal))?;
+    let dir = directory_at(&proposals, id, "proposal").map_err(|e| missing_as(e, no_proposal))?;
+    let record = object_at(&dir, "proposal.json").map_err(|e| missing_as(e, no_proposal))?;
     if record["id"].as_str() != Some(id) {
         return Err(RegistryError::InvalidRecord("proposal.json"));
     }
@@ -341,12 +369,12 @@ impl Registry {
     /// CLI-style catalog metadata for a single skill.
     pub fn skill_info(&self, name: &str) -> Result<Value, RegistryError> {
         if !valid_name(name) {
-            return Err(RegistryError::InvalidName);
+            return Err(no_skill(name));
         }
         self.with_read_lock(|root| {
             let skills = directory_at(root, "skills", "skills")?;
-            let dir = directory_at(&skills, name, "skill")?;
-            let records = release_records(&dir, name)?;
+            let dir = directory_at(&skills, name, "skill").map_err(|e| missing_as(e, || no_skill(name)))?;
+            let records = release_records(&dir, name).map_err(|e| missing_as(e, || no_skill(name)))?;
             let ordered = crate::catalog::order_releases(&records).map_err(RegistryError::Catalog)?;
             let latest = ordered.latest_reviewed();
             let shown = latest.or_else(|| ordered.iter().last()).ok_or(RegistryError::NotFound("release"))?;
@@ -592,12 +620,14 @@ impl Registry {
     /// existing recorded version spellings. New release syntax stays strict.
     pub fn latest_reviewed(&self, name: &str) -> Result<Value, RegistryError> {
         if !valid_name(name) {
-            return Err(RegistryError::InvalidName);
+            return Err(no_skill(name));
         }
         self.with_read_lock(|root| {
             let skills = directory_at(root, "skills", "skills")?;
-            let skill = directory_at(&skills, name, "skill")?;
-            let releases = release_records(&skill, name)?;
+            let skill = directory_at(&skills, name, "skill")
+                .map_err(|e| missing_as(e, || no_skill(name)))?;
+            let releases =
+                release_records(&skill, name).map_err(|e| missing_as(e, || no_skill(name)))?;
             let ordered =
                 crate::catalog::order_releases(&releases).map_err(RegistryError::Catalog)?;
             ordered

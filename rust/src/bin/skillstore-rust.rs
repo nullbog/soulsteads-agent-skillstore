@@ -99,7 +99,9 @@ impl From<RegistryError> for Failure {
             RegistryError::InvalidName | RegistryError::InvalidVersion => {
                 Self::usage(err.to_string())
             }
-            RegistryError::NotFound(_) => Self::new("not_found", 7, err.to_string()),
+            RegistryError::NotFound(_) | RegistryError::LookupNotFound(_) => {
+                Self::new("not_found", 7, err.to_string())
+            }
             RegistryError::Busy | RegistryError::PendingTransaction => {
                 Self::new("conflict", 3, err.to_string())
             }

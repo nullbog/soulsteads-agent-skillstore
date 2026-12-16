@@ -52,7 +52,7 @@ fn whitespace(c: char) -> bool {
 
 // Python prefers double quotes only when the input already contains a single
 // quote, and escapes common control characters in path/name diagnostics.
-fn repr(s: &str) -> String {
+pub(crate) fn repr(s: &str) -> String {
     let quote = if s.contains('\'') && !s.contains('"') {
         '"'
     } else {

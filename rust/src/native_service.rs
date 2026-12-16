@@ -120,9 +120,11 @@ pub fn serve_mcp(
         };
         match result {
             Ok(result) => Ok(result),
-            Err(RegistryError::NotFound(_) | RegistryError::InvalidVersion) => {
-                Err(CallError::NotFound)
-            }
+            Err(
+                RegistryError::NotFound(_)
+                | RegistryError::LookupNotFound(_)
+                | RegistryError::InvalidVersion,
+            ) => Err(CallError::NotFound),
             Err(RegistryError::NoReviewedRelease) => Err(CallError::NotReviewed),
             Err(_) => Err(CallError::Unavailable),
         }

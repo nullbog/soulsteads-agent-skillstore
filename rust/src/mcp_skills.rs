@@ -94,14 +94,26 @@ fn uri_path(path: &str) -> String {
 }
 
 fn mime(path: &str) -> &'static str {
-    // Like Python's mimetypes, a recognized compression suffix does not
-    // replace the underlying type. Resource data itself is never decompressed.
+    // Python's Skillstore checks the entire Markdown suffix before mimetypes,
+    // including a basename of ".md". Other leading dots are not extensions.
     let file = path.rsplit('/').next().unwrap_or(path);
-    let mut extension = file.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    if file
+        .get(file.len().saturating_sub(3)..)
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".md"))
+    {
+        return "text/markdown";
+    }
+    fn split_ext(file: &str) -> Option<(&str, &str)> {
+        file.rsplit_once('.')
+            .filter(|(base, _)| base.bytes().any(|byte| byte != b'.'))
+    }
+
+    // A recognized compression suffix does not replace the underlying type.
+    // The resource bytes themselves are never decompressed.
+    let mut extension = split_ext(file).map(|(_, ext)| ext).unwrap_or("");
     if matches!(extension, "gz" | "bz2" | "xz" | "br" | "Z") {
-        extension = file
-            .rsplit_once('.')
-            .and_then(|(before, _)| before.rsplit_once('.'))
+        extension = split_ext(file)
+            .and_then(|(base, _)| split_ext(base))
             .map(|(_, ext)| ext)
             .unwrap_or("");
     }
@@ -119,6 +131,7 @@ fn mime(path: &str) -> &'static str {
         "c" => "text/x-csrc",
         "cpp" => "text/x-c++src",
         "json" => "application/json",
+        "webmanifest" => "application/manifest+json",
         "yaml" | "yml" => "application/yaml",
         "toml" => "application/toml",
         "xml" => "application/xml",
@@ -709,6 +722,12 @@ mod tests {
             ("assets/fixture.WASM", "application/wasm"),
             ("assets/archive.gz", "application/octet-stream"),
             ("docs.v1/README", "application/octet-stream"),
+            ("assets/.json", "application/octet-stream"),
+            ("assets/.json.gz", "application/octet-stream"),
+            ("assets/...js", "application/octet-stream"),
+            ("assets/.hidden.js", "text/javascript"),
+            ("assets/.MD", "text/markdown"),
+            ("assets/app.WEBMANIFEST", "application/manifest+json"),
         ] {
             assert_eq!(mime(path), mime_type, "{path}");
         }

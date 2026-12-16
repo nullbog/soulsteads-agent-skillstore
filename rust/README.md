@@ -65,6 +65,8 @@ does not contact a model, and requires Hermes without Python Skillstore.
   `skills/list`, and its Skills lookup is rejected. Quoted numeric strings
   remain strings. Quote large numeric identifiers if they are meant to be
   strings. This limit applies to the MCP projection, not registry admission.
+- MCP resource media types use a built-in table rather than a machine's MIME
+  database. Unrecognized extensions are returned as byte content.
 - The Rust candidate's help text is not a byte-for-byte copy of Python's. Error
   codes and JSON details remain the contract for scripts.
 

@@ -121,7 +121,16 @@ async def http(url, token, store, reviewed):
         assert (await modern("skills/list"))["skills"] == mcp_skills.call(store, "skills/list", {})["skills"]
         expected = mcp_skills.call(store, "resources/list", {})["resources"]
         observed = (await modern("resources/list"))["resources"]
-        assert observed == expected
+        assert observed == expected, (observed, expected)
+        for path, mime, content in (
+            ("assets/.json", "application/octet-stream", b'{"fixture":true}'),
+            ("assets/app.webmanifest", "application/manifest+json", b'{"name":"Fixture"}'),
+        ):
+            resource_uri = next(x["uri"] for x in observed if x["name"] == path)
+            result = (await modern("resources/read", uri=resource_uri))["contents"][0]
+            assert result == mcp_skills.call(store, "resources/read", {"uri": resource_uri})["contents"][0]
+            assert result["mimeType"] == mime
+            assert base64.b64decode(result["blob"]) == content
         blob_uri = next(resource["uri"] for resource in observed if resource["uri"].endswith("example.wasm"))
         resource = (await modern("resources/read", uri=blob_uri))["contents"][0]
         assert resource["mimeType"] == "application/wasm"
@@ -150,6 +159,8 @@ def main():
                             b"  tagged_duration: !!float '-0:12.5'\n"
                             b"  plain_duration: 0:12.5\n"
                             b"---\nBody\n", False),
+                 "assets/.json": (b'{"fixture":true}', False),
+                 "assets/app.webmanifest": (b'{"name":"Fixture"}', False),
                  "assets/example.wasm": (b"\x00asm\x01\x00\x00\x00", False)}
         store.submit(package.pack(skill), "1.0.0", make_actor("author"))
         reviewed = store.review("mcp-fixture", "1.0.0", "approve", make_actor("reviewer"))

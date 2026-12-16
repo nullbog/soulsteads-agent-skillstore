@@ -18,7 +18,12 @@ permissions:
 
 jobs:
   parity:
-    runs-on: ubuntu-24.04
+    name: Rust parity (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.platform }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -28,10 +33,18 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the Python oracle dependency
-        run: python -m pip install 'PyYAML==6.0.3'
+        run: python -m pip install 'PyYAML==6.0.3' 'mcp==1.29.0'
       - name: Build and test the Rust port
         working-directory: rust
         run: |
+          # Descriptor-based paths require a canonical temp directory on macOS.
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
           cargo test --locked
           cargo build --locked --bins
           python -B tests/parity.py
+      - name: Qualify the isolated native executable with the real MCP SDK
+        run: |
+          set -eu
+          scratch="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/rust-skillstore.XXXXXXXX")"
+          install -m 0755 rust/target/debug/skillstore-rust "$scratch/soulsteads-skillstore"
+          python -B scripts/qualify_release.py --skillstore "$scratch/soulsteads-skillstore" --scratch "$scratch"

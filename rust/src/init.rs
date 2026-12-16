@@ -6,7 +6,7 @@
 
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{self, AtFlags, Mode, OFlags, RenameFlags},
+    fs::{self, AtFlags, Mode, OFlags},
     io::Errno,
     process::geteuid,
 };
@@ -185,13 +185,7 @@ pub fn init(
         write_file(&candidate, ".lock", b"")?;
         write_file(&candidate, "audit.jsonl", audit_bytes.as_bytes())?;
         fs::fsync(&candidate).map_err(stage_io("sync staged registry"))?;
-        match fs::renameat_with(
-            &parent,
-            stage.as_str(),
-            &parent,
-            destination,
-            RenameFlags::NOREPLACE,
-        ) {
+        match crate::platform::rename_noreplace(&parent, stage.as_str(), &parent, destination) {
             Ok(()) => Ok(()),
             Err(Errno::EXIST) => Err(InitError::AlreadyExists),
             Err(error) => Err(stage_io("atomically publish registry")(error)),

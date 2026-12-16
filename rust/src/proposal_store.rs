@@ -16,7 +16,7 @@ use crate::{
 };
 use rustix::{
     fd::OwnedFd,
-    fs::{self, AtFlags, FlockOperation, Mode, RenameFlags},
+    fs::{self, AtFlags, FlockOperation, Mode},
     io::Errno,
 };
 use serde_json::{json, Value};
@@ -111,15 +111,8 @@ pub(crate) fn stage_directory(
     if &read_exact_tree_at(&package).map_err(PrepareError::ReadStage)? != tree {
         return Err(error("staged proposal does not match its package"));
     }
-    let from = format!("{candidate}/");
-    fs::renameat_with(
-        parent,
-        from.as_str(),
-        parent,
-        final_name,
-        RenameFlags::NOREPLACE,
-    )
-    .map_err(phase("publish proposal stage without replacement"))?;
+    crate::platform::rename_directory_noreplace(parent, candidate.as_str(), parent, final_name)
+        .map_err(phase("publish proposal stage without replacement"))?;
     fs::fsync(parent).map_err(phase("sync proposal stage parent"))?;
     Ok(())
 }
@@ -482,7 +475,7 @@ pub fn decide(
     let raw = encode(&json!({"events": events, "records": records}))?;
     let temp = format!(".proposal-journal-{}", random_event_id()?);
     write_new(&root, &temp, &raw)?;
-    fs::renameat_with(&root, temp.as_str(), &root, JOURNAL, RenameFlags::NOREPLACE)
+    crate::platform::rename_noreplace(&root, temp.as_str(), &root, JOURNAL)
         .map_err(phase("admit proposal journal without replacement"))?;
     fs::fsync(&root).map_err(|e| PrepareError::PublishedButNotSynced(e.into()))?;
     replay(&root, &raw)

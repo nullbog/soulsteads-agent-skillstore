@@ -92,7 +92,7 @@ impl From<RegistryError> for Failure {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<skillstore_port::submission::PrepareError> for Failure {
     fn from(err: skillstore_port::submission::PrepareError) -> Self {
         use skillstore_port::{review_policy::ReviewError as R, submission::PrepareError as P};
@@ -131,7 +131,7 @@ impl From<skillstore_port::submission::PrepareError> for Failure {
         }
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<skillstore_port::managed_install::ManagedError> for Failure {
     fn from(err: skillstore_port::managed_install::ManagedError) -> Self {
         use skillstore_port::managed_install::ManagedError as M;
@@ -233,6 +233,7 @@ impl Options {
 struct Global {
     store: Option<String>,
     actor: String,
+    specified_actor: Option<String>,
     kind: String,
 }
 impl Global {
@@ -293,11 +294,13 @@ fn parse_global(args: &[String]) -> Result<(Global, &str, &[String])> {
     if !matches!(kind.as_str(), "human" | "agent" | "service") {
         return Err(Failure::usage("invalid actor kind"));
     }
-    let actor = opts
+    let specified_actor = opts
         .get("actor")
         .map(str::to_owned)
         .or_else(|| env::var("SKILLSTORE_ACTOR").ok())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    let actor = specified_actor
+        .clone()
         .or_else(|| env::var("USER").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "unknown".into());
     Ok((
@@ -307,6 +310,7 @@ fn parse_global(args: &[String]) -> Result<(Global, &str, &[String])> {
                 .map(str::to_owned)
                 .or_else(|| env::var("SKILLSTORE_STORE").ok()),
             actor,
+            specified_actor,
             kind,
         },
         cmd,
@@ -444,9 +448,9 @@ fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         }
         "init" | "submit" | "review" | "withdraw" | "propose" | "decide" | "install"
         | "preview" | "rollback" | "status" | "uninstall" | "session-begin" | "session-end" => {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             return linux_command(global, cmd, args);
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             Err(Failure::usage(
                 "this candidate command currently requires Linux",
             ))
@@ -457,7 +461,7 @@ fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
     use skillstore_port::{init, managed_install, submission};
     let (valued, toggles, n): (&[&str], &[&str], usize) = match cmd {
@@ -665,7 +669,7 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         _ => Err(Failure::usage("unsupported command")),
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<Value>> {
     use skillstore_port::{access_tokens, mcp_local, native_service};
     match cmd {
@@ -997,7 +1001,18 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
             Ok(Some(value))
         }
         "mcp" => {
-            let options = Options::parse(args, &["target", "harness", "scope", "root"], &[])?;
+            let options = Options::parse(
+                args,
+                &[
+                    "target",
+                    "harness",
+                    "scope",
+                    "root",
+                    "source-root",
+                    "backup-dir",
+                ],
+                &[],
+            )?;
             options.arity(0, 0)?;
             let target = match (options.get("target"), options.get("harness")) {
                 (Some(path), None)
@@ -1019,15 +1034,119 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 }
                 _ => return Err(Failure::usage("pass exactly one of --target or --harness")),
             };
-            let store = global.store().ok().map(std::path::Path::new);
-            mcp_local::serve(
-                std::io::stdin().lock(),
-                std::io::stdout().lock(),
-                store,
-                std::path::Path::new(&target),
-            )
-            .map_err(Failure::io)?;
+            let remote = global.remote()?;
+            let root = global.store().ok().map(std::path::Path::new);
+            let target_path = std::path::Path::new(&target);
+            let absolute_target =
+                skillstore_port::install_layout::InstallationLayout::open(target_path)
+                    .map_err(Failure::io)?
+                    .target_path()
+                    .to_owned();
+            let backup = match options.get("backup-dir") {
+                Some(directory)
+                    if options.get("harness") == Some("hermes")
+                        && options.get("scope") == Some("profile") =>
+                {
+                    let home = options.require("root")?;
+                    let dir = std::path::Path::new(directory);
+                    if !dir.is_absolute()
+                        || !dir.is_dir()
+                        || dir.starts_with(home)
+                        || std::path::Path::new(home).starts_with(dir)
+                    {
+                        return Err(Failure::usage("backup directory must be an existing absolute directory outside the active Hermes profile"));
+                    }
+                    Some((home, directory))
+                }
+                Some(_) => {
+                    return Err(Failure::usage(
+                        "--backup-dir requires --harness hermes --scope profile --root PATH",
+                    ))
+                }
+                None => None,
+            };
+            let source = if let Some(source) = options.get("source-root") {
+                if remote.is_some()
+                    && env::var("SKILLSTORE_TOKEN")
+                        .ok()
+                        .is_none_or(|token| token.is_empty())
+                {
+                    return Err(Failure::usage(
+                        "MCP contributions to a remote registry require SKILLSTORE_TOKEN",
+                    ));
+                }
+                let path = std::path::Path::new(source);
+                if path.starts_with(&absolute_target) || absolute_target.starts_with(path) {
+                    return Err(Failure::usage(
+                        "contribution and installation directories must not overlap",
+                    ));
+                }
+                let target_peer = absolute_target
+                    .to_str()
+                    .filter(|p| std::path::Path::new(p).is_dir());
+                let root_peer = root.and_then(|p| p.to_str()).filter(|p| {
+                    std::path::Path::new(p).is_absolute() && std::path::Path::new(p).is_dir()
+                });
+                let backup_peer = backup.map(|(_, directory)| directory);
+                let peers = [target_peer, root_peer, backup_peer]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>();
+                Some(
+                    skillstore_port::contribution::ContributionSource::new(source, &peers)
+                        .map_err(Failure::io)?,
+                )
+            } else {
+                None
+            };
+            let setup = mcp_local::Setup {
+                root,
+                remote: remote.as_ref(),
+                target: target_path,
+                source,
+                backup,
+                actor: global
+                    .specified_actor
+                    .as_deref()
+                    .unwrap_or("mcp-contributor"),
+            };
+            mcp_local::serve(std::io::stdin().lock(), std::io::stdout().lock(), setup)
+                .map_err(Failure::io)?;
             Ok(None)
+        }
+        "service" => {
+            use skillstore_port::service::{self, Scope};
+            let options = Options::parse(args, &["run-as"], &["user", "system", "dry-run"])?;
+            options.arity(1, 1)?;
+            if options.positionals[0] != "install"
+                || (options.get("user").is_some() && options.get("system").is_some())
+            {
+                return Err(Failure::usage(
+                    "expected service install with a single scope",
+                ));
+            }
+            let scope = if options.get("system").is_some() {
+                Scope::System
+            } else {
+                Scope::User
+            };
+            let executable = service::invoked_executable(&env::args().next().unwrap_or_default())
+                .map_err(|err| Failure::usage(err.to_string()))?;
+            let store = global.store()?;
+            let config_home = env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
+            let dry_run = options.get("dry-run").is_some();
+            let plan = service::install(
+                Some(std::path::Path::new(store)),
+                scope,
+                options.get("run-as"),
+                &executable,
+                config_home.as_deref(),
+                dry_run,
+            )
+            .map_err(|err| Failure::usage(err.to_string()))?;
+            Ok(Some(json!({"path":plan.path,"unit":plan.unit,
+                "scope": if scope == Scope::System { "system" } else { "user" },
+                "dry_run":dry_run,"manager_activated":false})))
         }
         "token" => {
             let options = Options::parse(args, &["token-file"], &["tracked-operator"])?;
@@ -1095,11 +1214,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = parse_global(&args).and_then(|(global, cmd, args)| {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             native_special(&global, cmd, args)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             command(&global, cmd, args).map(Some)
         }

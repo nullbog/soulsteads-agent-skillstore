@@ -12,7 +12,7 @@ use crate::{
 };
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags},
+    fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags},
     io::Errno,
 };
 use serde_json::{json, Value};
@@ -327,21 +327,15 @@ fn prepare_inner(
         &name,
         version,
         &event_id,
-        [actual.st_dev, actual.st_ino],
+        [actual.st_dev as u64, actual.st_ino as u64],
         &metadata,
     )
     .map_err(PrepareError::Intent)?;
     let intent = intent.encode().map_err(PrepareError::Intent)?;
     let staged_intent = format!(".submit-journal-{event_id}.tmp");
     write_new(&root, &staged_intent, &intent)?;
-    fs::renameat_with(
-        &root,
-        staged_intent.as_str(),
-        &root,
-        JOURNAL,
-        RenameFlags::NOREPLACE,
-    )
-    .map_err(phase("admit the submission intent without replacement"))?;
+    crate::platform::rename_noreplace(&root, staged_intent.as_str(), &root, JOURNAL)
+        .map_err(phase("admit the submission intent without replacement"))?;
     fs::fsync(&root).map_err(|e| PrepareError::PublishedButNotSynced(e.into()))?;
     Ok(release)
 }
@@ -354,7 +348,7 @@ fn require_stage_at(
     let st = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
         .map_err(phase("check publication directory identity"))?;
     if FileType::from_raw_mode(st.st_mode) != FileType::Directory
-        || [st.st_dev, st.st_ino] != identity
+        || [st.st_dev as u64, st.st_ino as u64] != identity
     {
         return Err(PrepareError::Refused(
             "submission directory identity does not match the journal",
@@ -373,7 +367,7 @@ fn validate_recovery_directory(
     let dir =
         open_dir(parent, name).map_err(phase("open submission directory for verification"))?;
     let stat = fs::fstat(&dir).map_err(phase("inspect open submission directory"))?;
-    if [stat.st_dev, stat.st_ino] != intent.identity() {
+    if [stat.st_dev as u64, stat.st_ino as u64] != intent.identity() {
         return Err(PrepareError::Refused(
             "open submission directory does not match its journal",
         ));
@@ -606,13 +600,11 @@ pub fn recover(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareErro
                 intent.version(),
                 "release already exists; versions are immutable",
             )?;
-            let directory_only = format!("{}/", intent.stage());
-            fs::renameat_with(
+            crate::platform::rename_directory_noreplace(
                 &root,
-                directory_only.as_str(),
+                intent.stage(),
                 &parent,
                 intent.version(),
-                RenameFlags::NOREPLACE,
             )
             .map_err(phase("publish the staged release without replacement"))?;
             parent
@@ -943,7 +935,7 @@ fn decide_inner(
     let raw = journal.encode().map_err(PrepareError::Metadata)?;
     let file = format!(".decision-journal-{id}.tmp");
     write_new(&root, &file, &raw)?;
-    fs::renameat_with(&root, file.as_str(), &root, JOURNAL, RenameFlags::NOREPLACE)
+    crate::platform::rename_noreplace(&root, file.as_str(), &root, JOURNAL)
         .map_err(phase("admit the decision journal without replacement"))?;
     fs::fsync(&root).map_err(|e| PrepareError::PublishedButNotSynced(e.into()))?;
     apply_decision_journal(&root, &raw)

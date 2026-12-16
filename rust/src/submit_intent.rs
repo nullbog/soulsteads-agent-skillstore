@@ -129,23 +129,23 @@ impl SubmissionIntent {
         Ok(raw)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn version(&self) -> &str {
         &self.release_version
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn event_id(&self) -> &str {
         &self.event_id
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn stage(&self) -> &str {
         &self.stage
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn identity(&self) -> [u64; 2] {
         self.stage_identity
     }

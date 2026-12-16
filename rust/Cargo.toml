@@ -22,7 +22,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "
 tar = { version = "0.4", default-features = false }
 rustix = { version = "1", features = ["fs"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 getrandom = "0.3"
 tempfile = "3"
 rusqlite = { version = "=0.38.0", features = ["bundled", "limits"] }

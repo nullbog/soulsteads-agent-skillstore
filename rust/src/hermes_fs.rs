@@ -1,8 +1,7 @@
 //! Descriptor-based Linux wrappers around the portable Hermes archive codec.
 use crate::hermes_backup::{inspect, Encoder};
 use rustix::fs::{
-    fchmod, fstat, mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, Dir, FileType,
-    Mode, OFlags, RenameFlags,
+    fchmod, fstat, mkdirat, open, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -232,13 +231,7 @@ pub fn archive_skills(
         same_directory(skills_root, &skills)?;
         same_directory(destination, &parent)?;
         private_directory(&parent)?;
-        renameat_with(
-            &parent,
-            partial.as_str(),
-            &parent,
-            leaf.as_str(),
-            RenameFlags::NOREPLACE,
-        )?;
+        crate::platform::rename_noreplace(&parent, partial.as_str(), &parent, leaf.as_str())?;
         parent.sync_all()?;
         Ok(json!({"archive": format!("{destination}/{leaf}"), "sha256": digest, "files": files}))
     })();
@@ -336,13 +329,7 @@ fn restore_archive(source: &str, sha256: &str, output: &str, private: bool) -> i
     }
     same_directory(parent_path, &parent)?;
     private_directory(&parent)?;
-    renameat_with(
-        &parent,
-        staging_name.as_str(),
-        &parent,
-        leaf,
-        RenameFlags::NOREPLACE,
-    )?;
+    crate::platform::rename_directory_noreplace(&parent, staging_name.as_str(), &parent, leaf)?;
     parent.sync_all()?;
     Ok(
         json!({"output": output, "skills": format!("{output}/skills"), "sha256": inventory.sha256, "files": inventory.files}),

@@ -173,7 +173,7 @@ pub fn read(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<crate::submission::PrepareError> for RpcError {
     fn from(err: crate::submission::PrepareError) -> Self {
         use crate::{review_policy::ReviewError as R, submission::PrepareError as P};
@@ -224,7 +224,7 @@ impl From<crate::submission::PrepareError> for RpcError {
         }
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<crate::tracked_schema::TrackedReadError> for RpcError {
     fn from(err: crate::tracked_schema::TrackedReadError) -> Self {
         use crate::tracked_schema::TrackedReadError as T;
@@ -240,7 +240,7 @@ impl From<crate::tracked_schema::TrackedReadError> for RpcError {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn owner_id(value: &str) -> Result<&str> {
     if value.is_empty()
         || value.len() > 128
@@ -255,7 +255,7 @@ fn owner_id(value: &str) -> Result<&str> {
     Ok(value)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn native_http(
     root: &std::path::Path,
     location: &str,
@@ -395,7 +395,7 @@ pub fn native_http(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn tracked(
     root: &std::path::Path,
     location: &str,
@@ -599,7 +599,7 @@ fn tracked(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<crate::tracked_write::TrackedWriteError> for RpcError {
     fn from(error: crate::tracked_write::TrackedWriteError) -> Self {
         use crate::tracked_write::TrackedWriteError as E;
@@ -625,7 +625,7 @@ impl From<crate::tracked_write::TrackedWriteError> for RpcError {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<crate::tracked_decision::DecisionError> for RpcError {
     fn from(err: crate::tracked_decision::DecisionError) -> Self {
         use crate::tracked_decision::DecisionError as D;

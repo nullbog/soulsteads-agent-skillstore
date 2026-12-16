@@ -383,6 +383,63 @@ def native_backup_parity(driver: Path) -> None:
         verify(out)
 
 
+def mcp_contribution_and_service_parity(driver: Path) -> None:
+    from skillstore import mcp
+
+    cli = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-contribution-") as temp:
+        base = Path(temp)
+        root = base / "registry"
+        local = LocalStore.init(root, ["reviewer"])
+        profile = base / "hermes"
+        skills = profile / "skills"
+        skills.mkdir(parents=True, mode=0o700)
+        backups = base / "backups"
+        backups.mkdir(mode=0o700)
+        source = base / "staging"
+        source.mkdir(mode=0o700)
+        fixture = {"SKILL.md": (b"---\nname: demo\ndescription: Contribution fixture\n---\nBody\n", False)}
+        package.write_tree(fixture, source / "demo")
+        package.write_tree(fixture, skills / "demo")
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "skillstore_submit",
+                "arguments": {"name": "demo", "path": "demo", "version": "1.0.0",
+                              "source_uri": "https://example.invalid/source", "revision": "v1"}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                "name": "skillstore_backup_hermes", "arguments": {}}},
+        ]
+        out = subprocess.run(
+            [str(cli), "--store", str(root), "mcp", "--harness", "hermes", "--scope", "profile",
+             "--root", str(profile), "--source-root", str(source), "--backup-dir", str(backups)],
+            input="".join(json.dumps(row) + "\n" for row in requests), text=True,
+            capture_output=True, check=True, timeout=30,
+        )
+        rows = [json.loads(line) for line in out.stdout.splitlines()]
+        assert not out.stderr and len(rows) == 3
+        assert rows[0]["result"]["tools"] == mcp.available_tools(True, True)
+        submission = json.loads(rows[1]["result"]["content"][0]["text"])
+        assert not rows[1]["result"]["isError"] and submission == local.release("demo", "1.0.0")
+        assert submission["provenance"]["submitted_by"] == {"actor":"mcp-contributor","kind":"agent","authenticated":False}
+        assert package.unpack(local.package("demo", "1.0.0")) == fixture
+        backed_up = json.loads(rows[2]["result"]["content"][0]["text"])
+        assert not rows[2]["result"]["isError"] and backed_up["files"] == 1
+        assert Path(backed_up["archive"]).parent == backups
+
+        config = base / "config"
+        config.mkdir(mode=0o700)
+        hosted_home = base / "home"
+        hosted_home.mkdir(mode=0o700)
+        service = subprocess.run(
+            [str(cli), "--store", str(root), "service", "install", "--user", "--dry-run"],
+            env={**os.environ, "XDG_CONFIG_HOME":str(config), "HOME":str(hosted_home)},
+            text=True, capture_output=True, check=True, timeout=15,
+        )
+        plan = json.loads(service.stdout)
+        assert "--private-read" in plan["unit"] and "127.0.0.1" in plan["unit"]
+        assert plan["dry_run"] is True and plan["manager_activated"] is False and not Path(plan["path"]).exists()
+
+
 def candidate_cli_workflow(driver: Path) -> None:
     cli = driver.with_name("skillstore-rust")
     with tempfile.TemporaryDirectory(prefix="skillstore-rust-cli-") as temp:
@@ -1326,12 +1383,14 @@ def main() -> None:
     print("PASS: Python and Rust strict version acceptance, rejection, and ordering")
     audit_hash_parity(driver)
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
-    if sys.platform.startswith("linux") and os.geteuid() != 0:
+    if (sys.platform.startswith("linux") or sys.platform == "darwin") and os.geteuid() != 0:
         if driver.with_name("skillstore-rust").is_file():
             native_backup_parity(driver)
             print("PASS: Hermes and tracking backups restore across Python and Rust")
             native_transports_parity(driver)
             print("PASS: native private HTTP and MCP stdio interoperate with the Python client and state")
+            mcp_contribution_and_service_parity(driver)
+            print("PASS: opt-in MCP contribution and backup work, and the service dry-run is private and loopback-only")
             candidate_cli_workflow(driver)
             print("PASS: native candidate CLI lifecycle with Python verification")
         managed_install_parity(driver)

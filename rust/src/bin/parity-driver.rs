@@ -25,14 +25,14 @@ fn read_archive(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, path, actor, actor_kind, reviewers @ ..] if cmd == "init-fixture" => {
             println!(
                 "{}",
                 skillstore_port::init::init(path, reviewers, actor, actor_kind)?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, input, parent, stage] if cmd == "stage-package-fixture" => {
             use rustix::fs::{self, Mode, OFlags};
             let data = package::unpack(&read_archive(Path::new(input))?)?;
@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .lock()
                 .write_all(&registry.package(name, version)?)?;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, registry, input, version, actor] if cmd == "prepare-submit-fixture" => {
             let archive = read_archive(Path::new(input))?;
             println!(
@@ -79,7 +79,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 skillstore_port::submission::prepare(registry, &archive, version, actor)?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, registry] if cmd == "recover-submit-fixture" => {
             println!("{}", json!(skillstore_port::submission::recover(registry)?));
         }
@@ -95,7 +95,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             )?;
             std::io::stdout().lock().write_all(&intent.encode()?)?;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, registry] if cmd == "recover-proposal-fixture" => {
             println!(
                 "{}",
@@ -104,7 +104,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 ))?)
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, journal] if cmd == "inspect-metadata-journal" => {
             let mut raw = Vec::new();
             use skillstore_port::metadata_journal::{MetadataJournal, MAX_METADATA_JOURNAL};
@@ -114,7 +114,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let transaction = MetadataJournal::decode(&raw)?;
             std::io::stdout().lock().write_all(&transaction.encode()?)?;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, target, registry, name, version @ ..]
             if cmd == "managed-install-fixture" && version.len() <= 1 =>
         {
@@ -124,14 +124,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 skillstore_port::managed_install::install(target, registry, name, chosen)?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, target, name, version] if cmd == "managed-rollback-fixture" => {
             println!(
                 "{}",
                 skillstore_port::managed_install::rollback(target, name, version)?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, target, registry, name, version @ ..]
             if cmd == "managed-preview-fixture" && version.len() <= 1 =>
         {
@@ -146,42 +146,42 @@ fn main() -> Result<(), Box<dyn Error>> {
                 )?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, target, name] if cmd == "managed-uninstall-fixture" => {
             println!(
                 "{}",
                 skillstore_port::managed_install::uninstall(target, name)?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, target] if cmd == "managed-status-fixture" => {
             println!(
                 "{}",
                 skillstore_port::managed_install::status(target, false)?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, target, label] if cmd == "managed-session-begin-fixture" => {
             println!(
                 "{}",
                 skillstore_port::managed_install::session_begin(target, label)?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, target, token] if cmd == "managed-session-end-fixture" => {
             println!(
                 "{}",
                 skillstore_port::managed_install::session_end(target, token)?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, target] if cmd == "managed-recover-fixture" => {
             println!(
                 "{}",
                 json!(skillstore_port::managed_install::recover(target)?)
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, registry, name, version, who, kind, decision, note]
             if cmd == "apply-decision-fixture" =>
         {
@@ -192,7 +192,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 )?
             );
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         [cmd, registry] if cmd == "recover-decision-fixture" => {
             println!(
                 "{}",

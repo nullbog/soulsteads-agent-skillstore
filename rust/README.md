@@ -54,7 +54,8 @@ platforms and verify a clean rollback using data the Rust build wrote.
 
 ## Try the local candidate
 
-Use a disposable Linux directory. The candidate is not a drop-in replacement:
+Use a disposable Linux directory. macOS now has a native parity lane, but
+remains a release gate until the hosted run passes. The candidate is not a drop-in replacement:
 the supported Python command names stay unchanged.
 
 ```bash
@@ -69,11 +70,16 @@ tokens, and supports scoped private-library read/save/submit/decision operations
 Native MCP covers the seven local stdio tools and authenticated Streamable HTTP,
 including the optional read-only Skills projection.
 
-This is not the full cutover: named legacy layout migration, contribution/backup
-tools inside stdio MCP, some parser/size and diagnostic edge cases, service and
-distribution packaging, and end-to-end Linux/macOS release qualification are
-still open. Do not run the candidate on important state; test with a disposable
-registry and skills target first.
+This is not the full cutover: named legacy layout migration, uncommon parser
+and diagnostic edge cases, packaging and active system services, and full
+installed Linux/macOS and real Hermes-host qualification remain open. Native
+stdio contribution and skills-only backup are opt-in, and planned service
+definitions do not activate a service.
+
+In addition to the Python differential suite, CI copies the native executable
+into an isolated sandbox and runs the existing installed release qualifier
+using the official Python MCP SDK as a test client. The standalone Rust
+program itself does not use Python.
 
 ## Run the current checks
 

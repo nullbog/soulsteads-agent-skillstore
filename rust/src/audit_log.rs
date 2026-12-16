@@ -5,7 +5,7 @@
 use crate::audit::entry_hash;
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags, Stat},
+    fs::{self, AtFlags, FileType, Mode, OFlags, Stat},
     io::Errno,
 };
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
@@ -337,14 +337,8 @@ pub fn append_event(
             .map_err(|e| AuditLogError::Io("sync replacement", e))?;
         snapshot.check_current(locked_root)?;
         if snapshot.before.is_none() {
-            fs::renameat_with(
-                locked_root,
-                stage.as_str(),
-                locked_root,
-                AUDIT,
-                RenameFlags::NOREPLACE,
-            )
-            .map_err(step("publish new log"))?;
+            crate::platform::rename_noreplace(locked_root, stage.as_str(), locked_root, AUDIT)
+                .map_err(step("publish new log"))?;
         } else {
             fs::renameat(locked_root, stage.as_str(), locked_root, AUDIT)
                 .map_err(step("replace existing log"))?;

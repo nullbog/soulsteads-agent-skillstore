@@ -56,7 +56,7 @@ pub(crate) fn read_tree_at(root: impl AsFd) -> Result<Tree, TreeError> {
     read_with_policy(root, false)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn read_exact_tree_at(root: impl AsFd) -> Result<Tree, TreeError> {
     read_with_policy(root, true)
 }

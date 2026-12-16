@@ -13,7 +13,7 @@ use crate::{
 };
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags},
+    fs::{self, AtFlags, FileType, Mode, OFlags},
     io::Errno,
 };
 use serde_json::{json, Value};
@@ -165,10 +165,9 @@ fn write_metadata(
             fs::renameat(parent, temp.as_str(), parent, name)
                 .map_err(step("replace installation metadata"))?;
         } else {
-            fs::renameat_with(parent, temp.as_str(), parent, name, RenameFlags::NOREPLACE)
-                .map_err(step(
-                    "publish new installation metadata without replacing an entry",
-                ))?;
+            crate::platform::rename_noreplace(parent, temp.as_str(), parent, name).map_err(
+                step("publish new installation metadata without replacing an entry"),
+            )?;
         }
         Ok(())
     })();
@@ -285,15 +284,8 @@ fn move_new(
     to: &str,
 ) -> Result<(), ManagedError> {
     // Require a directory at the source and refuse any destination collision.
-    let from = format!("{from}/");
-    fs::renameat_with(
-        source,
-        from.as_str(),
-        destination,
-        to,
-        RenameFlags::NOREPLACE,
-    )
-    .map_err(step("move installation tree without replacement"))?;
+    crate::platform::rename_directory_noreplace(source, from, destination, to)
+        .map_err(step("move installation tree without replacement"))?;
     fs::fsync(source).map_err(step("sync installation move source"))?;
     fs::fsync(destination).map_err(step("sync installation move destination"))
 }

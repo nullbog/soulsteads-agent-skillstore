@@ -95,6 +95,34 @@ fn main() -> Result<(), Box<dyn Error>> {
             )?;
             std::io::stdout().lock().write_all(&intent.encode()?)?;
         }
+        #[cfg(target_os = "linux")]
+        [cmd, journal] if cmd == "inspect-metadata-journal" => {
+            let mut raw = Vec::new();
+            use skillstore_port::metadata_journal::{MetadataJournal, MAX_METADATA_JOURNAL};
+            File::open(journal)?
+                .take((MAX_METADATA_JOURNAL + 1) as u64)
+                .read_to_end(&mut raw)?;
+            let transaction = MetadataJournal::decode(&raw)?;
+            std::io::stdout().lock().write_all(&transaction.encode()?)?;
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, registry, name, version, who, kind, decision, note]
+            if cmd == "apply-decision-fixture" =>
+        {
+            println!(
+                "{}",
+                skillstore_port::submission::decide(
+                    registry, name, version, who, kind, decision, note
+                )?
+            );
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, registry] if cmd == "recover-decision-fixture" => {
+            println!(
+                "{}",
+                json!(skillstore_port::submission::recover_decision(registry)?)
+            );
+        }
         [cmd, journal, metadata] if cmd == "inspect-submit-intent" => {
             use skillstore_port::submit_intent::{SubmissionIntent, MAX_JOURNAL_BYTES};
             let mut raw = Vec::new();

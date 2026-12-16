@@ -41,6 +41,8 @@ pub enum PrepareError {
     ReadStage(crate::package_tree::TreeError),
     Intent(crate::submit_intent::IntentError),
     Audit(crate::audit_log::AuditLogError),
+    Metadata(crate::metadata_journal::JournalError),
+    Review(Box<crate::review_policy::ReviewError>),
     Json(serde_json::Error),
 }
 
@@ -56,6 +58,8 @@ impl fmt::Display for PrepareError {
             Self::ReadStage(err) => fmt::Display::fmt(err, f),
             Self::Intent(err) => fmt::Display::fmt(err, f),
             Self::Audit(err) => fmt::Display::fmt(err, f),
+            Self::Metadata(err) => fmt::Display::fmt(err, f),
+            Self::Review(err) => fmt::Display::fmt(err, f),
             Self::Json(err) => fmt::Display::fmt(err, f),
         }
     }
@@ -443,7 +447,7 @@ fn directory_exists(parent: &impl AsFd, name: &str) -> Result<bool, PrepareError
     }
 }
 
-fn journal_bytes(root: &impl AsFd) -> Result<Option<Vec<u8>>, PrepareError> {
+fn journal_bytes(root: &impl AsFd, limit: usize) -> Result<Option<Vec<u8>>, PrepareError> {
     match fs::statat(root, JOURNAL, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => Ok(None),
         Err(err) => Err(phase("inspect the submission journal")(err)),
@@ -452,10 +456,10 @@ fn journal_bytes(root: &impl AsFd) -> Result<Option<Vec<u8>>, PrepareError> {
             let file = File::from(fd);
             let mut raw = Vec::new();
             (&file)
-                .take((crate::submit_intent::MAX_JOURNAL_BYTES + 1) as u64)
+                .take((limit + 1) as u64)
                 .read_to_end(&mut raw)
                 .map_err(|e| PrepareError::Io("read submission journal", e))?;
-            if raw.len() > crate::submit_intent::MAX_JOURNAL_BYTES {
+            if raw.len() > limit {
                 return Err(PrepareError::Refused(
                     "submission journal exceeds its limit",
                 ));
@@ -505,7 +509,7 @@ pub fn recover(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareErro
     let lock = private_regular(&root, ".lock")?;
     fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
         .map_err(phase("acquire the registry recovery lock"))?;
-    let Some(raw) = journal_bytes(&root)? else {
+    let Some(raw) = journal_bytes(&root, crate::submit_intent::MAX_JOURNAL_BYTES)? else {
         return Ok(None);
     };
     let intent = SubmissionIntent::decode(&raw).map_err(PrepareError::Intent)?;
@@ -587,7 +591,9 @@ pub fn recover(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareErro
     fs::fsync(&root).map_err(phase("sync published release source"))?;
     fs::fsync(&parent).map_err(phase("sync published release destination"))?;
     let release = validate_recovery_directory(&parent, intent.version(), &intent, id)?;
-    if journal_bytes(&root)?.as_deref() != Some(raw.as_slice()) {
+    if journal_bytes(&root, crate::submit_intent::MAX_JOURNAL_BYTES)?.as_deref()
+        != Some(raw.as_slice())
+    {
         return Err(PrepareError::Refused(
             "submission journal changed before completion",
         ));
@@ -596,4 +602,281 @@ pub fn recover(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareErro
         .map_err(phase("clear verified submission journal"))?;
     fs::fsync(&root).map_err(phase("sync cleared submission journal"))?;
     Ok(Some(release))
+}
+
+/// Replay the validated one-release decision subset of a metadata journal.
+/// This is not a general legacy journal interpreter.
+pub fn recover_decision(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareError> {
+    use crate::metadata_journal::MAX_METADATA_JOURNAL;
+    let root = fs::open(root_path.as_ref(), directory_flags(), Mode::empty())
+        .map_err(phase("open registry root for decision recovery"))?;
+    let st = fs::fstat(&root).map_err(phase("inspect registry root"))?;
+    let uid = rustix::process::geteuid().as_raw();
+    if uid == 0 || st.st_uid != uid || st.st_mode & 0o022 != 0 {
+        return Err(PrepareError::Refused(
+            "registry root must be owned by the non-root caller and not writable by others",
+        ));
+    }
+    let lock = private_regular(&root, ".lock")?;
+    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
+        .map_err(phase("acquire the registry decision recovery lock"))?;
+    let Some(raw) = journal_bytes(&root, MAX_METADATA_JOURNAL)? else {
+        return Ok(None);
+    };
+    Ok(Some(apply_decision_journal(&root, &raw)?))
+}
+
+fn apply_decision_journal(root: &OwnedFd, raw: &[u8]) -> Result<Value, PrepareError> {
+    use crate::metadata_journal::{MetadataJournal, MAX_METADATA_JOURNAL};
+    let transaction = MetadataJournal::decode(raw).map_err(PrepareError::Metadata)?;
+    let desired = transaction.record();
+    let event = transaction.event();
+    let name = desired["name"]
+        .as_str()
+        .ok_or(PrepareError::Refused("missing release name"))?;
+    let version = desired["version"]
+        .as_str()
+        .ok_or(PrepareError::Refused("missing release version"))?;
+    let versions = versions_at(&root, name, false)?
+        .ok_or(PrepareError::Refused("decision has no release parent"))?;
+    let dest = open_dir(&versions, version).map_err(phase("open release for decision recovery"))?;
+    let config = crate::audit_log::strict_json(&read_bounded(
+        private_regular(&root, "store.json")?,
+        MAX_CONFIG,
+    )?)
+    .map_err(PrepareError::Json)?;
+    let id = config["store_id"].as_str().filter(|s| !s.is_empty());
+    if config["format"].as_u64() != Some(1)
+        || id.is_none()
+        || id != desired["provenance"]["store_id"].as_str()
+    {
+        return Err(PrepareError::Refused(
+            "decision does not belong to this registry",
+        ));
+    }
+    let old_bytes = read_bounded(private_regular(&dest, "release.json")?, MAX_METADATA)?;
+    let current = crate::audit_log::strict_json(&old_bytes).map_err(PrepareError::Json)?;
+
+    if &current != desired {
+        let from = if event["action"] == "version.withdrawn" {
+            "reviewed"
+        } else {
+            "pending"
+        };
+        let expected = if event["action"] == "version.withdrawn" {
+            "withdrawal"
+        } else {
+            "review"
+        };
+        if current["status"] != from {
+            return Err(PrepareError::Refused(
+                "decision does not match the current release state",
+            ));
+        }
+        let mut without_decision = desired.clone();
+        without_decision["status"] = current["status"].clone();
+        without_decision[expected] = current[expected].clone();
+        if without_decision != current {
+            return Err(PrepareError::Refused(
+                "decision modifies fields outside its accepted transition",
+            ));
+        }
+    }
+    if event["action"] == "version.approved" {
+        let pack = open_dir(&dest, "package").map_err(phase("open reviewed package"))?;
+        let tree = read_exact_tree_at(pack).map_err(PrepareError::ReadStage)?;
+        let inventory = serde_json::to_value(manifest(&tree)).map_err(PrepareError::Json)?;
+        if desired["files"] != inventory || desired["digest"] != tree_digest(&tree) {
+            return Err(PrepareError::Refused(
+                "approval package differs from its recorded inventory and digest",
+            ));
+        }
+        let report = validation::validate(
+            tree.iter().map(|(path, file)| (path.as_str(), file)),
+            Some(name),
+        );
+        if !report.ok {
+            return Err(PrepareError::InvalidPackage(Box::new(report)));
+        }
+    }
+
+    let mut prepared_bytes = serde_json::to_vec_pretty(desired).map_err(PrepareError::Json)?;
+    prepared_bytes.push(b'\n');
+    if prepared_bytes.len() > MAX_METADATA {
+        return Err(PrepareError::Refused(
+            "decision record exceeds the provisional size limit",
+        ));
+    }
+    let old = private_regular(&dest, "release.json")?;
+    let old_identity = fs::fstat(&old).map_err(phase("inspect pre-decision metadata"))?;
+    if read_bounded(old, MAX_METADATA)? != old_bytes {
+        return Err(PrepareError::Refused(
+            "release changed before the decision was applied",
+        ));
+    }
+
+    let append = &current != desired;
+    crate::audit_log::ensure_submission_audit(&root, event, append, &timestamp())
+        .map_err(PrepareError::Audit)?;
+    if append {
+        let stage = format!(".decision-{}.tmp", random_event_id()?);
+        write_new(&dest, &stage, &prepared_bytes)?;
+        let witness = fs::statat(&dest, "release.json", AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(phase("confirm decision destination file"))?;
+        if witness.st_dev != old_identity.st_dev
+            || witness.st_ino != old_identity.st_ino
+            || witness.st_mtime != old_identity.st_mtime
+            || witness.st_mtime_nsec != old_identity.st_mtime_nsec
+            || witness.st_size != old_identity.st_size
+        {
+            return Err(PrepareError::Refused(
+                "decision destination was replaced before applying it",
+            ));
+        }
+        fs::renameat(&dest, stage.as_str(), &dest, "release.json")
+            .map_err(phase("publish reviewed release metadata"))?;
+    }
+    let exact = private_regular(&dest, "release.json")?;
+    fs::fsync(&exact).map_err(phase("sync reviewed metadata"))?;
+    fs::fsync(&dest).map_err(phase("sync reviewed release directory"))?;
+    let confirmed = crate::audit_log::strict_json(&read_bounded(exact, MAX_METADATA)?)
+        .map_err(PrepareError::Json)?;
+    if &confirmed != desired || journal_bytes(&root, MAX_METADATA_JOURNAL)?.as_deref() != Some(raw)
+    {
+        return Err(PrepareError::Refused(
+            "metadata or decision journal changed before completion",
+        ));
+    }
+    fs::unlinkat(&root, JOURNAL, AtFlags::empty())
+        .map_err(phase("clear the durable decision journal"))?;
+    fs::fsync(&root).map_err(phase("sync the cleared decision journal"))?;
+    Ok(confirmed)
+}
+
+/// Commit a local, unauthenticated review decision while keeping the same
+/// exclusive writer lock from policy and integrity checks through publication.
+pub fn decide(
+    root_path: impl AsRef<Path>,
+    name: &str,
+    version: &str,
+    who: &str,
+    kind: &str,
+    decision: &str,
+    note: &str,
+) -> Result<Value, PrepareError> {
+    use crate::metadata_journal::MetadataJournal;
+    if !matches!(decision, "approve" | "reject" | "withdraw") {
+        return Err(PrepareError::Refused(
+            "decision must be 'approve', 'reject', or 'withdraw'",
+        ));
+    }
+    if decision == "withdraw" && note.is_empty() {
+        return Err(PrepareError::Refused(
+            "a reason is required to withdraw a version",
+        ));
+    }
+    if name.is_empty()
+        || name.len() > 255
+        || !name.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+        || version.len() > 255
+        || Version::parse(version).is_err()
+        || who.is_empty()
+        || who.len() > 1024
+        || !matches!(kind, "human" | "agent" | "service")
+    {
+        return Err(PrepareError::Refused(
+            "invalid skill, release, or local reviewer identity",
+        ));
+    }
+    let root = fs::open(root_path.as_ref(), directory_flags(), Mode::empty())
+        .map_err(phase("open registry root for review"))?;
+    let st = fs::fstat(&root).map_err(phase("inspect registry root"))?;
+    let uid = rustix::process::geteuid().as_raw();
+    if uid == 0 || st.st_uid != uid || st.st_mode & 0o022 != 0 {
+        return Err(PrepareError::Refused(
+            "registry root must be owned by the non-root caller and not writable by others",
+        ));
+    }
+    let lock = private_regular(&root, ".lock")?;
+    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
+        .map_err(phase("acquire the registry review lock"))?;
+    reject_existing(
+        &root,
+        JOURNAL,
+        "registry transaction pending; recover it before reviewing",
+    )?;
+    let config = crate::audit_log::strict_json(&read_bounded(
+        private_regular(&root, "store.json")?,
+        MAX_CONFIG,
+    )?)
+    .map_err(PrepareError::Json)?;
+    let parent = versions_at(&root, name, false)?
+        .ok_or(PrepareError::Refused("review has no release parent"))?;
+    let dir = open_dir(&parent, version).map_err(phase("open release for review"))?;
+    let release = crate::audit_log::strict_json(&read_bounded(
+        private_regular(&dir, "release.json")?,
+        MAX_METADATA,
+    )?)
+    .map_err(PrepareError::Json)?;
+    let id = config["store_id"].as_str().filter(|s| !s.is_empty());
+    if config["format"].as_u64() != Some(1)
+        || id.is_none()
+        || id != release["provenance"]["store_id"].as_str()
+        || release["name"].as_str() != Some(name)
+        || release["version"].as_str() != Some(version)
+    {
+        return Err(PrepareError::Refused(
+            "review record does not match the registry or requested release",
+        ));
+    }
+    let actor = json!({"actor": who, "kind": kind, "authenticated": false});
+    let now = timestamp();
+    let policy = &config["policy"];
+    let (result, archive_checked) = if decision == "withdraw" {
+        (
+            crate::review_policy::withdraw(&release, policy, &actor, note, &now),
+            false,
+        )
+    } else {
+        let result =
+            crate::review_policy::review(&release, policy, &actor, decision, note, &now, || {
+                use crate::review_policy::ReviewError;
+                let fd = open_dir(&dir, "package").map_err(|_| {
+                    ReviewError::Integrity("could not open package for approval".into())
+                })?;
+                let tree =
+                    read_exact_tree_at(fd).map_err(|e| ReviewError::Integrity(e.to_string()))?;
+                let actual = serde_json::to_value(manifest(&tree))
+                    .map_err(|e| ReviewError::Integrity(e.to_string()))?;
+                if actual != release["files"] {
+                    return Err(ReviewError::Integrity(
+                        "approval package differs from its recorded inventory".into(),
+                    ));
+                }
+                Ok(tree)
+            });
+        (result, decision == "approve")
+    };
+    let crate::review_policy::Transition { release, mut event } =
+        result.map_err(|e| PrepareError::Review(Box::new(e)))?;
+    if archive_checked && event["action"] != "version.approved" {
+        return Err(PrepareError::Refused(
+            "decision and package validation disagree",
+        ));
+    }
+    let id = random_event_id()?;
+    event["event_id"] = json!(id);
+    let journal = MetadataJournal::decision(release, event).map_err(PrepareError::Metadata)?;
+    let raw = journal.encode().map_err(PrepareError::Metadata)?;
+    let file = format!(".decision-journal-{id}.tmp");
+    write_new(&root, &file, &raw)?;
+    fs::renameat_with(&root, file.as_str(), &root, JOURNAL, RenameFlags::NOREPLACE)
+        .map_err(phase("admit the decision journal without replacement"))?;
+    fs::fsync(&root).map_err(|e| PrepareError::PublishedButNotSynced(e.into()))?;
+    apply_decision_journal(&root, &raw)
 }

@@ -40,8 +40,9 @@ under an existing user-owned parent. It refuses to replace or adopt existing
 paths. A Linux-only staging helper can write private, unpublished package trees.
 The experimental Linux admission path stages a pending package and writes its
 Python-compatible journal without replacing a prior transaction. Rust and Python can replay the tested closed submit
-intents, append the audit receipt once, and publish the pending release. Rust
-does not recover legacy metadata journals, and native review and rollback
+intents, append the audit receipt once, and publish the pending release. Rust can also approve, reject, and withdraw with the local reviewer policy and
+recover the tested single-release decision journals. General metadata recovery
+(proposals and other multi-record operations), managed installs and rollback
 are not implemented. Do not use the internal qualification driver on production stores. Use disposable
 copies for cross-implementation tests.
 Before removing Python, prove that the complete workflows work on supported

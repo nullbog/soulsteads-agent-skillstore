@@ -8,12 +8,15 @@ pub mod diff;
 mod frontmatter;
 #[cfg(target_os = "linux")]
 pub mod init;
+#[cfg(target_os = "linux")]
+pub mod metadata_journal;
 pub mod package;
 #[cfg(target_os = "linux")]
 pub mod package_stage;
 pub mod package_tree;
 pub mod recorded_version;
 pub mod registry;
+pub mod review_policy;
 #[cfg(target_os = "linux")]
 pub mod submission;
 pub mod submit_intent;

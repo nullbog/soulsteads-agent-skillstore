@@ -112,6 +112,88 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
 
 
+def metadata_journal_codec_parity(driver: Path) -> None:
+    files = {"SKILL.md": (b"---\nname: demo\ndescription: Review fixture\n---\nBody\n", False)}
+    with tempfile.TemporaryDirectory(prefix="skillstore-review-journal-") as temp:
+        base = Path(temp)
+        original_recover = LocalStore._recover
+        for decision in ("approve", "reject", "withdraw"):
+            root = base / decision
+            registry = LocalStore.init(root, ["Zoë"])
+            registry.submit(package.pack(files), "1.0.0", make_actor("author"))
+            reviewer = make_actor("Zoë")
+            if decision == "withdraw":
+                registry.review("demo", "1.0.0", "approve", reviewer, "Already reviewed")
+            journal = root / ".transaction.json"
+
+            def stop_here(store):
+                if journal.exists():
+                    raise OSError("fixture interrupted after writing review journal")
+                return original_recover(store)
+
+            try:
+                with patch.object(LocalStore, "_recover", stop_here):
+                    if decision == "withdraw":
+                        registry.withdraw("demo", "1.0.0", reviewer, "Retired café fixture")
+                    else:
+                        registry.review("demo", "1.0.0", decision, reviewer, "Café fixture")
+            except OSError as exc:
+                assert "fixture interrupted" in str(exc)
+            else:
+                raise AssertionError("review unexpectedly advanced past the journal boundary")
+
+            raw = journal.read_bytes()
+            actual = json.loads(call(driver, "inspect-metadata-journal", str(journal)))
+            assert actual == json.loads(raw) and journal.read_bytes() == raw
+            replayed = json.loads(call(driver, "recover-decision-fixture", str(root)))
+            assert replayed == actual["records"][0]["data"]
+            assert json.loads(call(driver, "recover-decision-fixture", str(root))) is None
+            recovered = LocalStore(root)
+            assert recovered.release("demo", "1.0.0") == replayed
+            event_id = actual["events"][0]["event_id"]
+            assert sum(entry["event_id"] == event_id for entry in recovered.audit(limit=0)) == 1
+            assert recovered.verify()["ok"] and not journal.exists()
+
+
+def rust_review_workflow(driver: Path) -> None:
+    files = {"SKILL.md": (b"---\nname: demo\ndescription: Review fixture\n---\nRun me\n", False)}
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-review-") as temp:
+        base = Path(temp)
+        root = base / "registry"
+        registry = LocalStore.init(root, ["reviewer", "author", "agent-reviewer"])
+        registry.submit(package.pack(files), "1.0.0", make_actor("author"))
+        registry.submit(package.pack(files), "1.1.0", make_actor("author"))
+        prefix = [str(driver), "apply-decision-fixture", str(root), "demo"]
+        before = (root / "audit.jsonl").read_bytes()
+        for who, kind, text in (
+            ("author", "human", "cannot also review"),
+            ("outsider", "human", "is not a reviewer"),
+            ("agent-reviewer", "agent", "agents may not review"),
+        ):
+            declined = subprocess.run(
+                [*prefix, "1.0.0", who, kind, "approve", "Example"], text=True,
+                capture_output=True, timeout=30,
+            )
+            assert declined.returncode != 0 and not declined.stdout and text in declined.stderr
+        assert before == (root / "audit.jsonl").read_bytes()
+        assert not (root / ".transaction.json").exists()
+
+        approved = json.loads(call(driver, *prefix[1:], "1.0.0", "reviewer", "human", "approve", "Approved café"))
+        assert registry.release("demo", "1.0.0") == approved == registry.release("demo")
+        assert approved["status"] == "reviewed" and approved["review"]["authenticated"] is False
+        target = base / "installed"
+        Installation(target).install(registry, "demo", "1.0.0")
+        assert package.read_tree(target / "demo") == files
+        rejected = json.loads(call(driver, *prefix[1:], "1.1.0", "reviewer", "human", "reject", "Reject fixture"))
+        assert registry.release("demo", "1.1.0") == rejected and rejected["status"] == "rejected"
+        withdrawn = json.loads(call(driver, *prefix[1:], "1.0.0", "agent-reviewer", "agent", "withdraw", "Retired"))
+        assert registry.release("demo", "1.0.0") == withdrawn and withdrawn["status"] == "withdrawn"
+        audit = [entry["action"] for entry in registry.audit(limit=0)]
+        assert audit == ["store.init", "version.submitted", "version.submitted",
+                         "version.approved", "version.rejected", "version.withdrawn"]
+        assert registry.verify()["ok"] and not (root / ".transaction.json").exists()
+
+
 def rust_submit_recovery_parity(driver: Path) -> None:
     files = {"SKILL.md": (b"---\nname: demo\ndescription: Native recovery fixture\n---\nBody\n", False)}
     with tempfile.TemporaryDirectory(prefix="skillstore-rust-replay-") as temp:
@@ -700,6 +782,10 @@ def main() -> None:
     audit_hash_parity(driver)
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
     if sys.platform.startswith("linux") and os.geteuid() != 0:
+        rust_review_workflow(driver)
+        print("PASS: Native Rust review policy and decisions work with Python install and verification")
+        metadata_journal_codec_parity(driver)
+        print("PASS: Rust reads authentic interrupted approve, reject, and withdrawal journals")
         rust_submit_recovery_parity(driver)
         print("PASS: Rust replays closed Python and Rust submit intents without duplicate audit receipts")
         rust_prepared_python_recovery(driver)

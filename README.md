@@ -107,6 +107,20 @@ filenames and `:` in package metadata.
 
 ## Quickstart
 
+### Try a disposable registry in one command
+
+From this checkout, run `bash scripts/quickstart.sh`. The script verifies the
+product's pinned release wheel, installs it with PyYAML into a private temporary
+virtual environment, and initializes a local registry. It submits, approves,
+and finds one example skill version. Python 3.11+, `curl`, `uv`, and network
+access to GitHub and the Python package index are required. If you already have
+`soulsteads-skillstore`, run `bash scripts/quickstart.sh --installed` to skip the
+installation. The script reports the registry path and elapsed time, and does
+not install a skill into any active skill root. Remove the printed demo
+directory when you no longer need it.
+
+### Walk through the workflow manually
+
 Publish and install a sample skill, then recover it without the registry.
 Run both blocks in the same shell. They work in a disposable directory and
 leave your harness configuration untouched. The `--actor` names in this local

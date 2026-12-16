@@ -19,6 +19,10 @@ fn read_archive(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [cmd, path, name, version] if cmd == "read-release" => {
+            let registry = skillstore_port::registry::Registry::open(path)?;
+            println!("{}", registry.release(name, version)?);
+        }
         [cmd, input] if cmd == "inspect-package" => {
             let tree = package::unpack(&read_archive(Path::new(input))?)?;
             println!(

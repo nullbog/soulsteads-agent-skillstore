@@ -2,6 +2,7 @@
 """Use the Python implementation as an oracle for the first Rust port slice."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -74,6 +75,36 @@ def package_round_trip(driver: Path) -> None:
         assert other.read_bytes() == target.read_bytes(), "Rust output must be deterministic"
 
 
+def registry_read_parity(driver: Path) -> None:
+    fixture = {
+        "SKILL.md": (("---\nname: demo\ndescription: Café\n---\n# Demo\n").encode(), False),
+    }
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-registry-") as temp:
+        root = Path(temp) / "registry"
+        registry = LocalStore.init(root, ["reviewer"])
+        registry.submit(package.pack(fixture), "1.0.0", make_actor("author"), {
+            "uri": "https://example.org/skills.git", "revision": "synthetic-fixture",
+        })
+
+        def snapshot():
+            return {
+                str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in root.rglob("*") if p.is_file()
+            }
+
+        def assert_same_release():
+            before = snapshot()
+            native = json.loads(call(driver, "read-release", str(root), "demo", "1.0.0"))
+            assert native == registry.release("demo", "1.0.0")
+            assert snapshot() == before, "read-only path changed a registry file"
+
+        assert_same_release()
+        registry.review("demo", "1.0.0", "approve", make_actor("reviewer"), "Reviewed café fixture")
+        assert_same_release()
+        registry.withdraw("demo", "1.0.0", make_actor("reviewer"), "Withdrawn fixture")
+        assert_same_release()
+
+
 def strict_version_parity(driver: Path) -> None:
     versions = [
         "2.0.0", "1.0.0", "1.0.0-rc.10", "1.0.0-alpha", "1.0.0-rc.2",
@@ -134,6 +165,8 @@ def main() -> None:
     print("PASS: Python and Rust strict version acceptance, rejection, and ordering")
     audit_hash_parity(driver)
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
+    registry_read_parity(driver)
+    print("PASS: Rust reads unchanged Python release records at all three review states")
 
 
 if __name__ == "__main__":

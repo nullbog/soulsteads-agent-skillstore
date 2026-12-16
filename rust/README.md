@@ -8,20 +8,23 @@ second Skillstore service.
 
 This first slice covers in-memory package interchange, file manifests and tree
 digests, strict sorting of new release versions, and integer-only audit event
-hashes (not journal I/O). Tree identity is based on
+hashes (not journal I/O). Rust can also read an exact version's release record from a
+Python-created local registry without modifying it. Tree identity is based on
 sorted paths, modes and hashes, not the gzip compressor's bytes. The parity
 driver is internal and does not replace the Skillstore CLI.
 
 | Area | Required before switching |
 | --- | --- |
-| Package and versions | Metadata, validation and diff reports, filesystem I/O, legacy reads, and documented errors |
-| Registry | Compatible existing files and locks, review rules, proposals, audit hashes, import/export, and interrupted-operation recovery |
+| Package and versions | Match remaining TAR compatibility and limits, metadata, validation and diff reports, filesystem I/O, legacy reads, and documented errors |
+| Registry | Beyond exact-version reads: public search and latest version, legacy reads, compatible writes and locks, review, proposals, import/export, and recovery |
 | Installed skills | Receipts, session holds and locks, preview, install/update, rollback and recovery |
 | Private skills | Tracking and Hermes backups, scoped private SQLite revision history, and release-ticket reconciliation |
 | Interfaces | CLI options, JSON, exit codes, HTTP, MCP stdio and Streamable HTTP, real browser workflows, and native integrations |
 | Operations | Standalone install/service and supported platforms, shipped bundles, and tested rollback to Python |
 
-Do not run both writers against important state until mixed-version writes
+The exact-version reader requires an existing registry lock and refuses pending
+transactions. Python remains responsible for recovery. Do not run both writers
+against important state until mixed-version writes
 and recovery are tested. Use disposable copies for cross-implementation tests.
 Before removing Python, prove that the complete workflows work on supported
 platforms and verify a clean rollback using data the Rust build wrote.

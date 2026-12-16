@@ -107,7 +107,24 @@ filenames and `:` in package metadata.
 
 ## Quickstart
 
-### Try a disposable registry in one command
+### Start a private Linux user service
+
+On Linux with a running systemd user manager and a free port 8765, run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/quickstart.sh | bash -s -- --service
+```
+
+This installs the checksum-verified release in your user data directory, creates
+an empty private registry and a non-reviewer agent token file, and starts the
+loopback user service. It prints `http://127.0.0.1:8765/v1/health` and the path
+to the private token file without printing its contents. This release serves a
+JSON API, not a browser workspace. Use `--prepare-service` instead if you want
+the unit installed without starting it. An existing service or install directory
+is not overwritten. Stop it with
+`systemctl --user disable --now soulsteads-agent-skillstore.service`.
+
+### Try a disposable registry without systemd
 
 Run this in Bash; no checkout is needed:
 

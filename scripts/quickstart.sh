@@ -12,10 +12,11 @@ mode=release
 case "${1-}" in
   "") [[ $# == 0 ]] || die 'See --help.' ;;
   --installed) [[ $# == 1 ]] || die 'See --help.'; mode=installed ;;
+  --service|--prepare-service) [[ $# == 1 ]] || die 'See --help.'; mode=${1#--} ;;
   -h|--help)
     [[ $# == 1 ]] || die 'See --help.'
     cat <<'HELP'
-Usage: bash scripts/quickstart.sh [--installed]
+Usage: bash scripts/quickstart.sh [--installed|--service|--prepare-service]
 
 Create a disposable Skillstore registry, publish a sample version, and
 find it in the catalog. No harness, model, or login needed. Default:
@@ -25,6 +26,11 @@ dependency with uv; needs Python 3.11+, curl, uv, and network access.
 
 Leaves the private demo directory for inspection; does not install a skill
 into any active skill root or change global packages.
+
+--service installs and starts the private loopback API as a Linux systemd
+user service. It needs a working user manager and free port 8765.
+--prepare-service writes the same private registry, token file, and unit
+without starting systemd. Neither serves a browser UI in this release.
 HELP
     exit 0 ;;
   *) die 'See --help.' ;;
@@ -44,10 +50,32 @@ else
     die 'Python 3.11 or newer is required.'
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-agent-skillstore.XXXXXXXX")
-work=$(cd "$work" && pwd -P)
-printf 'Private demo directory: %s\n' "$work"
-if [[ $mode == release ]]; then
+if [[ $mode == service || $mode == prepare-service ]]; then
+  [[ $(uname -s) == Linux && $EUID != 0 ]] || die 'User services require Linux and must not be installed as root.'
+  config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
+  base=${XDG_DATA_HOME:-"$HOME/.local/share"}
+  [[ $base == /* && $config_home == /* ]] || die 'XDG_DATA_HOME and XDG_CONFIG_HOME must be absolute paths.'
+  unit="$config_home/systemd/user/soulsteads-agent-skillstore.service"
+  [[ ! -e $unit && ! -L $unit ]] || die "Service unit already exists: $unit."
+  if [[ $mode == service ]]; then
+    need systemctl
+    systemctl --user show-environment >/dev/null 2>&1 ||
+      die 'No usable systemd user manager. Run the demo without --service, or use --prepare-service.'
+    if systemctl --user cat soulsteads-agent-skillstore.service >/dev/null 2>&1; then
+      die 'A user unit is already loaded; refusing to make another.'
+    fi
+  fi
+  mkdir -p -- "$base"
+  work="$base/soulsteads-agent-skillstore"
+  mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
+  work=$(cd "$work" && pwd -P)
+  printf 'Private service directory: %s\n' "$work"
+else
+  work=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-agent-skillstore.XXXXXXXX")
+  work=$(cd "$work" && pwd -P)
+  printf 'Private demo directory: %s\n' "$work"
+fi
+if [[ $mode != installed ]]; then
   asset='soulsteads_agent_skillstore-0.2.0-py3-none-any.whl'
   expected='b59bcdb402f39108e3a83d6ca9dfaf4763b3a448b1762f1762a7ac1e168159b9'
   curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
@@ -66,6 +94,38 @@ PY
   uv --no-config --no-python-downloads venv --python "$python" "$work/venv"
   UV_CACHE_DIR="$work/uv-cache" uv --no-config pip install --python "$work/venv/bin/python" "$work/$asset"
   cli="$work/venv/bin/soulsteads-skillstore"
+fi
+
+if [[ $mode == service || $mode == prepare-service ]]; then
+  registry="$work/registry"
+  token_file="$work/local-agent.token"
+  url='http://127.0.0.1:8765'
+  "$cli" init "$registry" --reviewer local-reviewer
+  "$cli" --store "$registry" --kind agent token local-agent --token-file "$token_file"
+  "$cli" --store "$registry" service install --user >/dev/null
+  printf 'Skillstore CLI: %s\n' "$cli"
+  printf 'API: %s (health: %s/v1/health)\n' "$url" "$url"
+  printf 'Private access token file: %s\n' "$token_file"
+  printf 'Try: SKILLSTORE_TOKEN="$(cat %q)" %q --store %q search\n' "$token_file" "$cli" "$url"
+  if [[ $mode == service ]]; then
+    systemctl --user daemon-reload
+    systemctl --user enable --now soulsteads-agent-skillstore.service
+    ready=false
+    for ((i=0; i<20; i++)); do
+      if systemctl --user is-active --quiet soulsteads-agent-skillstore.service &&
+         SKILLSTORE_TOKEN="$(cat "$token_file")" "$cli" --store "$url" search >/dev/null 2>&1; then
+        ready=true
+        break
+      fi
+      sleep 0.25
+    done
+    [[ $ready == true ]] || die 'The service did not answer the authenticated readiness check; inspect systemctl --user status soulsteads-agent-skillstore.service.'
+    printf 'Skillstore user service is running. Stop it with: systemctl --user disable --now soulsteads-agent-skillstore.service\n'
+  else
+    printf '%s\n' 'Unit installed but not started. To start: systemctl --user daemon-reload && systemctl --user enable --now soulsteads-agent-skillstore.service'
+  fi
+  printf 'Quickstart completed in %s seconds (elapsed).\n' "$SECONDS"
+  return 0
 fi
 
 mkdir "$work/demo-skill"

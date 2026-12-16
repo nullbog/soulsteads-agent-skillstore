@@ -7,7 +7,10 @@ mod frontmatter;
 #[cfg(target_os = "linux")]
 pub mod init;
 pub mod package;
+#[cfg(target_os = "linux")]
+pub mod package_stage;
 pub mod package_tree;
 pub mod registry;
+pub mod submit_intent;
 pub mod validation;
 pub mod version;

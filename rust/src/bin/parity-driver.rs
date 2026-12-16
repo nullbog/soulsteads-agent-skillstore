@@ -32,6 +32,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                 skillstore_port::init::init(path, reviewers, actor, actor_kind)?
             );
         }
+        #[cfg(target_os = "linux")]
+        [cmd, input, parent, stage] if cmd == "stage-package-fixture" => {
+            use rustix::fs::{self, Mode, OFlags};
+            let data = package::unpack(&read_archive(Path::new(input))?)?;
+            let parent = fs::open(
+                Path::new(parent),
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            skillstore_port::package_stage::stage_package(&parent, stage, &data)?;
+        }
         [cmd, tree] if cmd == "inspect-tree" => {
             let tree = skillstore_port::package_tree::read_tree(tree)?;
             println!(
@@ -59,6 +70,29 @@ fn main() -> Result<(), Box<dyn Error>> {
             std::io::stdout()
                 .lock()
                 .write_all(&registry.package(name, version)?)?;
+        }
+        [cmd, name, version, event_id, dev, ino, metadata] if cmd == "make-submit-intent" => {
+            use skillstore_port::submit_intent::SubmissionIntent;
+            let metadata = read_archive(Path::new(metadata))?;
+            let intent = SubmissionIntent::new(
+                name,
+                version,
+                event_id,
+                [dev.parse()?, ino.parse()?],
+                &metadata,
+            )?;
+            std::io::stdout().lock().write_all(&intent.encode()?)?;
+        }
+        [cmd, journal, metadata] if cmd == "inspect-submit-intent" => {
+            use skillstore_port::submit_intent::{SubmissionIntent, MAX_JOURNAL_BYTES};
+            let mut raw = Vec::new();
+            File::open(journal)?
+                .take((MAX_JOURNAL_BYTES + 1) as u64)
+                .read_to_end(&mut raw)?;
+            let intent = SubmissionIntent::decode(&raw)?;
+            let metadata = read_archive(Path::new(metadata))?;
+            intent.verify_metadata(&metadata)?;
+            std::io::stdout().lock().write_all(&intent.encode()?)?;
         }
         [cmd, path, name] if cmd == "latest-reviewed" => {
             let registry = skillstore_port::registry::Registry::open(path)?;

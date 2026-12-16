@@ -12,6 +12,7 @@ import random
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
@@ -107,6 +108,95 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
         registry.withdraw("demo", "1.0.0", make_actor("reviewer"), "Withdrawn fixture")
         assert_same_release()
+
+
+def package_stage_parity(driver: Path) -> None:
+    files = {
+        "SKILL.md": (b"---\nname: demo\ndescription: Stage fixture\n---\nBody\n", False),
+        "scripts/check.sh": (b"#!/bin/sh\necho staged\n", True),
+        "/".join(["component" * 9] * 52 + ["deep.txt"]): (b"Deep tree.\n", False),
+    }
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-stage-") as temp:
+        root = Path(temp)
+        source = root / "input.tar.gz"
+        source.write_bytes(package.pack(files))
+        call(driver, "stage-package-fixture", str(source), str(root), ".private-stage")
+        stage = root / ".private-stage"
+        assert stat.S_IMODE(stage.stat().st_mode) == 0o700
+        assert stat.S_IMODE((stage / "SKILL.md").stat().st_mode) == 0o644
+        assert stat.S_IMODE((stage / "scripts/check.sh").stat().st_mode) == 0o755
+        assert package.read_tree(stage) == files
+        assert package.tree_digest(package.read_tree(stage)) == package.tree_digest(files)
+        link = root / "old"
+        link.symlink_to(stage, target_is_directory=True)
+        for name in (stage.name, link.name):
+            failed = subprocess.run(
+                [str(driver), "stage-package-fixture", str(source), str(root), name],
+                capture_output=True, timeout=30,
+            )
+            assert failed.returncode != 0 and not failed.stdout
+        assert link.is_symlink() and package.read_tree(stage) == files
+
+
+def pending_submit_intent_parity(driver: Path) -> None:
+    files = {"SKILL.md": (b"---\nname: demo\ndescription: Journal fixture\n---\nBody\n", False)}
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-intent-") as temp:
+        root = Path(temp) / "registry"
+        registry = LocalStore.init(root, ["reviewer"])
+        original_sync = LocalStore._sync_submission_root
+
+        def interrupt_after_journal(store, phase):
+            if phase == "journal":
+                raise OSError("fixture interruption at the submit journal boundary")
+            original_sync(store, phase)
+
+        try:
+            with patch.object(LocalStore, "_sync_submission_root", interrupt_after_journal):
+                registry.submit(package.pack(files), "1.0.0-rc.1", make_actor("author"), {
+                    "uri": "https://example.org/skills.git", "revision": "synthetic-fixture",
+                })
+        except OSError as error:
+            assert "fixture interruption" in str(error)
+        else:
+            raise AssertionError("the Python submit unexpectedly passed the simulated interruption")
+
+        intent_path = root / ".transaction.json"
+        exact = intent_path.read_bytes()
+        envelope = json.loads(exact)
+        stage = root / envelope["stage"]
+        metadata = stage / "release.json"
+        assert not (root / "skills/demo").exists()
+        original_metadata = metadata.read_bytes()
+        assert call(driver, "inspect-submit-intent", str(intent_path), str(metadata)).encode() == exact
+        identity = stage.stat()
+        made = call(
+            driver, "make-submit-intent", "demo", "1.0.0-rc.1", envelope["event_id"],
+            str(identity.st_dev), str(identity.st_ino), str(metadata),
+        ).encode()
+        assert made == exact
+        registry._validate_submit_journal(registry._strict_json(made, "transaction journal"))
+
+        corrupt = Path(temp) / "changed-resolution.json"
+        corrupt.write_bytes(original_metadata.replace(b"Journal fixture", b"Altered fixture"))
+        assert corrupt.stat().st_size == len(original_metadata)
+        failed = subprocess.run(
+            [str(driver), "inspect-submit-intent", str(intent_path), str(corrupt)],
+            text=True, capture_output=True, timeout=30,
+        )
+        assert failed.returncode != 0 and not failed.stdout and "MetadataMismatch" in failed.stderr
+        blocked = subprocess.run(
+            [str(driver), "read-release", str(root), "demo", "1.0.0-rc.1"],
+            text=True, capture_output=True, timeout=30,
+        )
+        assert blocked.returncode != 0 and not blocked.stdout and "PendingTransaction" in blocked.stderr
+        assert intent_path.read_bytes() == exact and metadata.read_bytes() == original_metadata
+
+        # Only Python recovers this genuine, disposable interrupted submission.
+        recovered = LocalStore(root)
+        record = recovered.release("demo", "1.0.0-rc.1")
+        assert record["status"] == "pending" and recovered.verify()["ok"]
+        assert not intent_path.exists() and not stage.exists()
+        assert json.loads(call(driver, "read-release", str(root), "demo", "1.0.0-rc.1")) == record
 
 
 def package_validation_parity(driver: Path) -> None:
@@ -453,8 +543,12 @@ def main() -> None:
     audit_hash_parity(driver)
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
     if sys.platform.startswith("linux") and os.geteuid() != 0:
+        package_stage_parity(driver)
+        print("PASS: Python reads the descriptor-staged Rust package with exact contents and modes")
         fresh_registry_parity(driver)
         print("PASS: Python verifies, reviews, and installs from a Rust-initialized registry")
+    pending_submit_intent_parity(driver)
+    print('PASS: Rust matches Python’s real interrupted submit intent and rejects altered metadata')
     package_validation_parity(driver)
     print("PASS: Rust matches the Python package validation reports on tested fixtures")
     package_diff_parity(driver)

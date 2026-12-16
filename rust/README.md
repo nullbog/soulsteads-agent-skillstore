@@ -37,7 +37,10 @@ driver is internal and does not replace the Skillstore CLI.
 The exact-version reader requires an existing registry lock and refuses pending
 transactions. Fresh initialization is Linux-only and requires an unused path
 under an existing user-owned parent. It refuses to replace or adopt existing
-paths. Rust cannot mutate or recover a populated registry yet. Use disposable
+paths. A Linux-only staging helper can write private, unpublished package trees.
+The submit-intent codec matches Python's v1 journal envelope and checks the
+bound metadata bytes. It neither writes the journal nor replays it.
+Rust cannot mutate or recover a populated registry yet. Use disposable
 copies for cross-implementation tests.
 Before removing Python, prove that the complete workflows work on supported
 platforms and verify a clean rollback using data the Rust build wrote.

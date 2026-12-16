@@ -9,7 +9,7 @@ use rustix::{
 };
 use std::{error::Error, fmt, io::Read, path::Path};
 
-const MAX_DEPTH: usize = 96;
+pub(crate) const MAX_DEPTH: usize = 96;
 const MAX_ENTRIES: usize = 100_000;
 
 #[derive(Debug)]

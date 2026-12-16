@@ -24,6 +24,7 @@ pub struct Member {
     pub directory: bool,
     pub offset: u64,
     pub size: u64,
+    pub executable: bool,
 }
 #[derive(Debug)]
 pub struct Inventory {
@@ -192,6 +193,7 @@ pub fn inspect(
                 directory,
                 offset,
                 size: bytes,
+                executable: !directory && entry.header().mode()? & 0o111 != 0,
             });
         }
     }
@@ -231,12 +233,28 @@ impl<W: Write> Encoder<W> {
         }
     }
     pub fn add_directory(&mut self, name: &str) -> io::Result<()> {
-        self.add(name, true, 0, io::empty())
+        self.add(name, true, false, 0, io::empty())
     }
     pub fn add_file(&mut self, name: &str, bytes: u64, data: impl Read) -> io::Result<()> {
-        self.add(name, false, bytes, data)
+        self.add_file_with_mode(name, bytes, false, data)
     }
-    fn add(&mut self, name: &str, directory: bool, bytes: u64, data: impl Read) -> io::Result<()> {
+    pub fn add_file_with_mode(
+        &mut self,
+        name: &str,
+        bytes: u64,
+        executable: bool,
+        data: impl Read,
+    ) -> io::Result<()> {
+        self.add(name, false, executable, bytes, data)
+    }
+    fn add(
+        &mut self,
+        name: &str,
+        directory: bool,
+        executable: bool,
+        bytes: u64,
+        data: impl Read,
+    ) -> io::Result<()> {
         let name = clean_name(name, directory)?;
         self.budget.record(&name, directory, bytes)?;
         let mut header = Header::new_gnu();
@@ -245,7 +263,11 @@ impl<W: Write> Encoder<W> {
         } else {
             EntryType::Regular
         });
-        header.set_mode(if directory { 0o700 } else { 0o600 });
+        header.set_mode(if directory || executable {
+            0o700
+        } else {
+            0o600
+        });
         header.set_size(bytes);
         // Fail short reads rather than completing an archive whose header lies about size.
         let mut data = data.take(bytes);

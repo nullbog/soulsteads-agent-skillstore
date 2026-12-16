@@ -9,7 +9,7 @@ use regex::{bytes, Regex};
 use serde::Serialize;
 use std::{collections::HashSet, sync::LazyLock};
 
-const MAX_NAME: usize = 64;
+pub(crate) const MAX_NAME: usize = 64;
 const MAX_DESCRIPTION: usize = 1024;
 
 static CREDENTIALS: LazyLock<[(&str, bytes::Regex); 2]> = LazyLock::new(|| {

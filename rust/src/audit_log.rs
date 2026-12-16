@@ -212,6 +212,22 @@ fn validate_expected(event: &Value) -> Result<Option<&str>, AuditLogError> {
         {
             Some(id.as_str())
         }
+        Some(Value::String(id))
+            if body.get("action").and_then(Value::as_str) == Some("version.approved")
+                && body
+                    .get("details")
+                    .and_then(|details| details.get("source"))
+                    .and_then(Value::as_str)
+                    == Some("tracked_submission")
+                && id.strip_prefix("tracked-approval-").is_some_and(|suffix| {
+                    suffix.len() == 32
+                        && suffix
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                }) =>
+        {
+            Some(id.as_str())
+        }
         _ => return Err(invalid()),
     };
     let actor = body

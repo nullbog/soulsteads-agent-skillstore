@@ -57,6 +57,24 @@ impl Failure {
 }
 type Result<T> = std::result::Result<T, Failure>;
 
+impl From<skillstore_port::remote_client::RemoteError> for Failure {
+    fn from(err: skillstore_port::remote_client::RemoteError) -> Self {
+        let (code, status) = match err.code.as_str() {
+            "usage_error" => ("usage_error", 64),
+            "permission_denied" => ("permission_denied", 6),
+            "not_found" => ("not_found", 7),
+            "conflict" => ("conflict", 3),
+            "not_reviewed" => ("not_reviewed", 5),
+            "validation_failed" => ("validation_failed", 2),
+            "integrity_error" => ("integrity_error", 4),
+            _ => ("error", 1),
+        };
+        let mut result = Self::new(code, status, err.message);
+        result.report = err.details.get("report").cloned();
+        result
+    }
+}
+
 impl From<RegistryError> for Failure {
     fn from(err: RegistryError) -> Self {
         match err {
@@ -120,6 +138,7 @@ impl From<skillstore_port::managed_install::ManagedError> for Failure {
         let msg = err.to_string();
         match err {
             M::Registry(inner) => inner.into(),
+            M::Remote(inner) => (*inner).into(),
             M::Package(_) => Self::new("integrity_error", 4, msg),
             M::Message(_) if msg == "invalid skill name" => Self::usage(msg),
             M::Message(_)
@@ -232,6 +251,20 @@ impl Global {
         }
         Ok(path)
     }
+    fn remote(&self) -> Result<Option<skillstore_port::remote_client::RemoteClient>> {
+        let Some(url) = self
+            .store
+            .as_deref()
+            .filter(|p| p.starts_with("http://") || p.starts_with("https://"))
+        else {
+            return Ok(None);
+        };
+        let token = env::var("SKILLSTORE_TOKEN").ok();
+        Ok(Some(skillstore_port::remote_client::RemoteClient::new(
+            url,
+            token.as_deref(),
+        )?))
+    }
     fn registry(&self) -> Result<Registry> {
         Ok(Registry::open(self.store()?)?)
     }
@@ -282,6 +315,50 @@ fn parse_global(args: &[String]) -> Result<(Global, &str, &[String])> {
 }
 
 fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
+    if matches!(
+        cmd,
+        "search" | "inspect" | "audit" | "verify" | "diff" | "proposals" | "proposal-diff"
+    ) {
+        if let Some(remote) = global.remote()? {
+            let (flags, min, max): (&[&str], usize, usize) = match cmd {
+                "inspect" => (&["version"], 1, 1),
+                "proposals" => (&["name"], 0, 0),
+                "search" => (&[], 0, 1),
+                "diff" => (&[], 3, 3),
+                "proposal-diff" => (&[], 1, 1),
+                _ => (&[], 0, 0),
+            };
+            let opts = Options::parse(args, flags, &[])?;
+            opts.arity(min, max)?;
+            let p = &opts.positionals;
+            let (method, params) = match cmd {
+                "search" => ("list_skills", json!({"query":p.first()})),
+                "inspect" if opts.get("version").is_some() => (
+                    "release",
+                    json!({"name":p[0],"version":opts.get("version")}),
+                ),
+                "inspect" => ("skill_info", json!({"name":p[0]})),
+                "diff" => (
+                    "diff",
+                    json!({"name":p[0],"from_version":p[1],"to_version":p[2]}),
+                ),
+                "proposal-diff" => ("proposal_diff", json!({"proposal_id":p[0]})),
+                "proposals" => ("list_proposals", json!({"skill":opts.get("name")})),
+                "audit" => ("audit", json!({})),
+                "verify" => ("verify", json!({})),
+                _ => unreachable!(),
+            };
+            let result = remote.call(method, params)?;
+            if cmd == "verify" && result["ok"] != true {
+                return Err(Failure::validation(
+                    "store integrity check failed",
+                    result,
+                    true,
+                ));
+            }
+            return Ok(result);
+        }
+    }
     match cmd {
         "target" => {
             let opts = Options::parse(args, &["harness", "scope", "root"], &[])?;
@@ -426,6 +503,66 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             _ => Err(Failure::usage("pass exactly one of --target or --harness")),
         }
     };
+    if matches!(
+        cmd,
+        "submit" | "review" | "withdraw" | "propose" | "decide" | "install" | "preview"
+    ) {
+        if let Some(remote) = global.remote()? {
+            let (method, params) = match cmd {
+                "install" => {
+                    return Ok(managed_install::install_remote(
+                        target()?,
+                        &remote,
+                        &p[0],
+                        opts.get("version"),
+                    )?)
+                }
+                "preview" => {
+                    return Ok(managed_install::preview_remote(
+                        target()?,
+                        &remote,
+                        &p[0],
+                        opts.get("version"),
+                        opts.get("no-recover").is_none(),
+                    )?)
+                }
+                "review" => (
+                    "review",
+                    json!({"name":p[0],"version":p[1],"decision":p[2],"note":opts.require("note")?}),
+                ),
+                "withdraw" => (
+                    "withdraw",
+                    json!({"name":p[0],"version":p[1],"reason":opts.require("reason")?}),
+                ),
+                "decide" => (
+                    "decide_proposal",
+                    json!({"proposal_id":p[0],"decision":p[1],"version":opts.get("version"),"note":opts.require("note")?}),
+                ),
+                "submit" | "propose" => {
+                    let path = if cmd == "submit" { &p[0] } else { &p[1] };
+                    let tree = package_tree::read_tree(path).map_err(Failure::io)?;
+                    let blob = package::pack(&tree).map_err(Failure::io)?;
+                    let package_b64 = skillstore_port::remote_client::encode_package(&blob);
+                    if cmd == "submit" {
+                        (
+                            "submit",
+                            json!({"package_b64":package_b64,"version":p[1],
+                             "source":{"type":"source","uri":opts.require("source")?,"revision":opts.require("revision")?},
+                             "changelog":opts.get("changelog").unwrap_or("")}),
+                        )
+                    } else {
+                        (
+                            "propose",
+                            json!({"package_b64":package_b64,"skill":p[0],
+                            "base_version":opts.require("base-version")?,"rationale":opts.require("rationale")?}),
+                        )
+                    }
+                }
+                _ => unreachable!(),
+            };
+            return Ok(remote.call(method, params)?);
+        }
+    }
     match cmd {
         "init" => {
             let reviewers = opts
@@ -552,6 +689,75 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
             )
             .map_err(Failure::io)?;
             Ok(None)
+        }
+        "serve-mcp" => {
+            let options = Options::parse(args, &["port"], &["skills"])?;
+            options.arity(0, 0)?;
+            let port = options
+                .get("port")
+                .unwrap_or("8766")
+                .parse::<u16>()
+                .map_err(|_| Failure::usage("invalid port"))?;
+            native_service::serve_mcp(global.store()?, port, options.get("skills").is_some())
+                .map_err(Failure::io)?;
+            Ok(None)
+        }
+        "tracking" => {
+            use skillstore_port::tracking;
+            let opts = Options::parse(args, &["directory", "skills-root", "output"], &[])?;
+            opts.arity(1, 2)?;
+            let path = std::path::Path::new(opts.require("directory")?);
+            let p = &opts.positionals;
+            let value = match p[0].as_str() {
+                "backup" if p.len() == 1 => tracking::create_snapshot(
+                    path,
+                    std::path::Path::new(opts.require("skills-root")?),
+                ),
+                "list" if p.len() == 1 => tracking::list_snapshots(path),
+                "restore" if p.len() == 2 => tracking::restore_snapshot(
+                    path,
+                    &p[1],
+                    std::path::Path::new(opts.require("output")?),
+                ),
+                _ => return Err(Failure::usage("expected tracking backup, list, or restore")),
+            }
+            .map_err(|e| {
+                let (code, status) = match e.code {
+                    "usage_error" => ("usage_error", 64),
+                    "not_found" => ("not_found", 7),
+                    "conflict" => ("conflict", 3),
+                    "integrity_error" => ("integrity_error", 4),
+                    _ => ("io_or_data_error", 1),
+                };
+                Failure::new(code, status, e.message)
+            })?;
+            Ok(Some(value))
+        }
+        "backup-hermes" | "restore-hermes" => {
+            let value = if cmd == "backup-hermes" {
+                let opts = Options::parse(args, &["profile-root", "output"], &[])?;
+                opts.arity(0, 0)?;
+                skillstore_port::hermes_fs::backup_hermes(
+                    opts.require("profile-root")?,
+                    opts.require("output")?,
+                )
+            } else {
+                let opts = Options::parse(args, &["sha256", "output"], &[])?;
+                opts.arity(1, 1)?;
+                skillstore_port::hermes_fs::restore_hermes(
+                    &opts.positionals[0],
+                    opts.require("sha256")?,
+                    opts.require("output")?,
+                )
+            }
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    Failure::new("conflict", 3, e.to_string())
+                } else {
+                    Failure::io(e)
+                }
+            })?;
+            Ok(Some(value))
         }
         "mcp" => {
             let options = Options::parse(args, &["target", "harness", "scope", "root"], &[])?;

@@ -91,7 +91,7 @@ fn snapshot(
     }
     Ok(Some((dir, record)))
 }
-fn stage_directory(
+pub(crate) fn stage_directory(
     parent: &OwnedFd,
     final_name: &str,
     record_name: &str,

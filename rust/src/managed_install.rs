@@ -36,6 +36,7 @@ pub enum ManagedError {
     Json(serde_json::Error),
     Layout(crate::install_layout::LayoutError),
     Registry(crate::registry::RegistryError),
+    Remote(Box<crate::remote_client::RemoteError>),
     Package(crate::package::PackageError),
     ReadTree(crate::package_tree::TreeError),
     Stage(crate::package_stage::StageError),
@@ -48,6 +49,7 @@ impl fmt::Display for ManagedError {
             Self::Json(e) => write!(f, "invalid installation metadata: {e}"),
             Self::Layout(e) => fmt::Display::fmt(e, f),
             Self::Registry(e) => fmt::Display::fmt(e, f),
+            Self::Remote(e) => fmt::Display::fmt(e, f),
             Self::Package(e) => fmt::Display::fmt(e, f),
             Self::ReadTree(e) => fmt::Display::fmt(e, f),
             Self::Stage(e) => fmt::Display::fmt(e, f),
@@ -542,13 +544,22 @@ pub fn install(
         .ok_or_else(|| refuse("registry location is not UTF-8"))?;
     let receipt = json!({"name": name, "version": version, "digest": expected,
         "store": absolute, "provenance": release["provenance"], "review": release["review"]});
+    commit_package(target, name, &tree, receipt)
+}
+
+fn commit_package(
+    target: impl AsRef<Path>,
+    name: &str,
+    tree: &Tree,
+    receipt: Value,
+) -> Result<Value, ManagedError> {
     let layout = InstallationLayout::open(target).map_err(ManagedError::Layout)?;
     let guard = layout
         .lock_for_recovery(true)
         .map_err(ManagedError::Layout)?
         .ok_or_else(|| refuse("managed install target disappeared while opening"))?;
     replay(&guard)?;
-    replace(&guard, name, &tree, receipt)
+    replace(&guard, name, tree, receipt)
 }
 
 pub fn rollback(
@@ -776,6 +787,16 @@ pub fn preview(
             report.errors.join("; ")
         )));
     }
+    preview_package(target, name, &after, release, recover_pending)
+}
+
+fn preview_package(
+    target: impl AsRef<Path>,
+    name: &str,
+    after: &Tree,
+    release: Value,
+    recover_pending: bool,
+) -> Result<Value, ManagedError> {
     let layout = InstallationLayout::open(target).map_err(ManagedError::Layout)?;
     let guard = if recover_pending {
         layout.lock_for_recovery(false)
@@ -812,9 +833,78 @@ pub fn preview(
         }
         (None, Tree::new())
     };
-    let mut diff = serde_json::to_value(crate::diff::diff_trees(&before, &after, "old", "new"))
+    let mut diff = serde_json::to_value(crate::diff::diff_trees(&before, after, "old", "new"))
         .map_err(ManagedError::Json)?;
     diff["release"] = release;
     diff["current"] = json!(old);
     Ok(diff)
+}
+
+fn remote_package(
+    remote: &crate::remote_client::RemoteClient,
+    name: &str,
+    version: Option<&str>,
+) -> Result<(Value, Tree), ManagedError> {
+    name_check(name)?;
+    let release = remote
+        .call("release", json!({"name": name, "version": version}))
+        .map_err(|e| ManagedError::Remote(Box::new(e)))?;
+    if release["name"] != name {
+        return Err(refuse("registry returned a different skill"));
+    }
+    require_reviewed(&release)?;
+    let version = release["version"]
+        .as_str()
+        .ok_or_else(|| refuse("release version is missing"))?;
+    let archive = remote
+        .package(name, version)
+        .map_err(|e| ManagedError::Remote(Box::new(e)))?;
+    let tree = unpack(&archive).map_err(ManagedError::Package)?;
+    crate::package::verify_digest(&tree, digest_check(&release)?, "download")
+        .map_err(ManagedError::Package)?;
+    let report = validation::validate(
+        tree.iter().map(|(path, file)| (path.as_str(), file)),
+        Some(name),
+    );
+    if !report.ok {
+        return Err(refuse(format!(
+            "package failed validation: {}",
+            report.errors.join("; ")
+        )));
+    }
+    Ok((release, tree))
+}
+
+pub fn install_remote(
+    target: impl AsRef<Path>,
+    remote: &crate::remote_client::RemoteClient,
+    name: &str,
+    version: Option<&str>,
+) -> Result<Value, ManagedError> {
+    let (release, tree) = remote_package(remote, name, version)?;
+    let version = release["version"]
+        .as_str()
+        .ok_or_else(|| refuse("release version is missing"))?;
+    let fresh = remote
+        .call("release", json!({"name": name, "version": version}))
+        .map_err(|e| ManagedError::Remote(Box::new(e)))?;
+    require_reviewed(&fresh)?;
+    if fresh["name"] != name || fresh["version"] != version || fresh["digest"] != release["digest"]
+    {
+        return Err(refuse("release changed or was withdrawn during download"));
+    }
+    let receipt = json!({"name": name, "version": version, "digest": release["digest"],
+        "store": remote.location(), "provenance": release["provenance"], "review": release["review"]});
+    commit_package(target, name, &tree, receipt)
+}
+
+pub fn preview_remote(
+    target: impl AsRef<Path>,
+    remote: &crate::remote_client::RemoteClient,
+    name: &str,
+    version: Option<&str>,
+    recover_pending: bool,
+) -> Result<Value, ManagedError> {
+    let (release, tree) = remote_package(remote, name, version)?;
+    preview_package(target, name, &tree, release, recover_pending)
 }

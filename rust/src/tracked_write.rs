@@ -164,7 +164,7 @@ fn check_sidecars(dir: &Path, uid: u32) -> Result<(), TrackedWriteError> {
     Ok(())
 }
 
-fn open_writer(registry: &Path) -> Result<Connection, TrackedWriteError> {
+pub(crate) fn open_writer(registry: &Path) -> Result<Connection, TrackedWriteError> {
     let real_root = registry.canonicalize()?;
     let dir_flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
     let root_fd = open(&real_root, dir_flags, Mode::empty())?;
@@ -224,7 +224,7 @@ fn open_writer(registry: &Path) -> Result<Connection, TrackedWriteError> {
     Ok(db)
 }
 
-fn transaction(db: &mut Connection) -> Result<Transaction<'_>, TrackedWriteError> {
+pub(crate) fn transaction(db: &mut Connection) -> Result<Transaction<'_>, TrackedWriteError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !validate_schema(&tx)? {
         tx.execute_batch(SCHEMA_REVISIONS)?;

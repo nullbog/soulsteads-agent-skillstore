@@ -61,16 +61,19 @@ the supported Python command names stay unchanged.
 cargo run --locked --bin skillstore-rust -- --help
 ```
 
-The local candidate supports registry initialization, package validation,
-catalog search, release inspection and diffs, submit/review/withdraw,
-audit and integrity checks, proposal reads, target planning, and external-state
-install/preview/status/session/uninstall/rollback. Proposal policy helpers do
-not yet persist Rust-created proposals. The Linux loopback service now serves
-the existing web client and supports token-authenticated global reads and
-submit/review/withdraw, plus scoped reads of Python-created private libraries.
-Native JSONL MCP supports the seven ordinary local tools. Streamable HTTP MCP,
-the Rust remote client and TLS, MCP contribution/backup tools, private-library
-writes, backup/restore and release/service qualification remain open.
+The Linux candidate supports local and remote catalog operations, registry
+submission/review and proposal decisions, external-state managed installs and
+offline rollback, and private Hermes/tracking backup and restore. Its loopback
+service serves the existing web client, authenticates against Python-compatible
+tokens, and supports scoped private-library read/save/submit/decision operations.
+Native MCP covers the seven local stdio tools and authenticated Streamable HTTP,
+including the optional read-only Skills projection.
+
+This is not the full cutover: named legacy layout migration, contribution/backup
+tools inside stdio MCP, some parser/size and diagnostic edge cases, service and
+distribution packaging, and end-to-end Linux/macOS release qualification are
+still open. Do not run the candidate on important state; test with a disposable
+registry and skills target first.
 
 ## Run the current checks
 

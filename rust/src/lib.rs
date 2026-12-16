@@ -10,6 +10,8 @@ pub mod catalog;
 pub mod diff;
 mod frontmatter;
 pub mod hermes_backup;
+#[cfg(target_os = "linux")]
+pub mod hermes_fs;
 pub mod http_transport;
 #[cfg(target_os = "linux")]
 pub mod init;
@@ -19,7 +21,10 @@ pub mod install_layout;
 pub mod managed_install;
 pub mod mcp_http_rpc;
 #[cfg(target_os = "linux")]
+pub mod mcp_http_transport;
+#[cfg(target_os = "linux")]
 pub mod mcp_local;
+pub mod mcp_skills;
 pub mod mcp_stdio;
 #[cfg(target_os = "linux")]
 pub mod metadata_journal;
@@ -42,8 +47,14 @@ pub mod submission;
 pub mod submit_intent;
 pub mod targets;
 #[cfg(target_os = "linux")]
+pub mod tracked_decision;
+#[cfg(target_os = "linux")]
+pub mod tracked_publication;
+#[cfg(target_os = "linux")]
 pub mod tracked_schema;
 #[cfg(target_os = "linux")]
 pub mod tracked_write;
+#[cfg(target_os = "linux")]
+pub mod tracking;
 pub mod validation;
 pub mod version;

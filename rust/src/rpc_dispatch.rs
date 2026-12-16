@@ -527,6 +527,21 @@ fn tracked(
             )?;
             Ok(json!({"package_b64": STANDARD.encode(bytes)}))
         }
+        "tracked_decide" => {
+            known(method, params, &["id", "decision", "note"])?;
+            if !can_review()? {
+                return Err(RpcError::forbidden(
+                    "a designated human reviewer is required",
+                ));
+            }
+            Ok(json!(crate::tracked_publication::decide(
+                root,
+                actor,
+                string(params, "id")?,
+                string(params, "decision")?,
+                optional(params, "note")?.unwrap_or("")
+            )?))
+        }
         "tracked_reviews" => {
             known(method, params, &["after_id"])?;
             if !can_review()? {
@@ -605,6 +620,31 @@ impl From<crate::tracked_write::TrackedWriteError> for RpcError {
             E::UnsafeStorage => Self::new(500, "integrity_error", message),
             E::NeedsRecovery => Self::new(409, "conflict", message),
             E::Read(read) => read.into(),
+            _ => Self::internal(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<crate::tracked_decision::DecisionError> for RpcError {
+    fn from(err: crate::tracked_decision::DecisionError) -> Self {
+        use crate::tracked_decision::DecisionError as D;
+        match err {
+            D::Usage(msg) => Self::usage(msg),
+            D::Permission(msg) => Self::forbidden(msg),
+            D::Conflict(msg) => Self::new(409, "conflict", msg),
+            D::Integrity(msg) => Self::new(500, "integrity_error", msg),
+            D::Validation(report) => {
+                let mut error = Self::new(
+                    422,
+                    "validation_failed",
+                    format!("package failed validation: {}", report.errors.join("; ")),
+                );
+                error.body["report"] = json!(report);
+                error
+            }
+            D::Read(err) => err.into(),
+            D::Write(err) => err.into(),
             _ => Self::internal(),
         }
     }

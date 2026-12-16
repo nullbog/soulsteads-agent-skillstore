@@ -76,3 +76,68 @@ pub fn serve(
     })?;
     Ok(())
 }
+
+pub fn serve_mcp(
+    root: impl AsRef<Path>,
+    port: u16,
+    enable_skills: bool,
+) -> Result<(), Box<dyn Error>> {
+    use crate::{
+        mcp_http_rpc::CallError,
+        mcp_http_transport::{Authorizer, Dispatcher, McpHttpServer},
+        registry::RegistryError,
+    };
+    use std::sync::Arc;
+    let root = root.as_ref().canonicalize()?;
+    Registry::open(&root)?;
+    let catalog_root = root.clone();
+    let skills_root = root.clone();
+    let skills: Option<Arc<Dispatcher>> = enable_skills.then(|| {
+        Arc::new(
+            move |method: &str, params: &serde_json::Map<String, serde_json::Value>| {
+                let registry = Registry::open(&skills_root).map_err(|_| CallError::Unavailable)?;
+                crate::mcp_skills::call(&registry, method, params)
+            },
+        ) as Arc<Dispatcher>
+    });
+    let authorize: Arc<Authorizer> = Arc::new(move |bearer| {
+        crate::access_tokens::authenticate(&root, Some(&format!("Bearer {bearer}")))
+            .is_ok_and(|actor| actor.is_some_and(|actor| actor.authenticated))
+    });
+    let catalog: Arc<Dispatcher> = Arc::new(move |tool, params| {
+        let store = Registry::open(&catalog_root).map_err(|_| CallError::Unavailable)?;
+        let arg = |key| params.get(key).and_then(serde_json::Value::as_str);
+        let result = match tool {
+            "skillstore_search" => store
+                .list_skills(arg("query"), false)
+                .map(|rows| serde_json::json!(rows)),
+            "skillstore_inspect" => match (arg("name"), arg("version")) {
+                (Some(name), Some(version)) => store.release(name, version),
+                (Some(name), None) => store.latest_reviewed(name),
+                _ => return Err(CallError::NotFound),
+            },
+            _ => return Err(CallError::NotFound),
+        };
+        match result {
+            Ok(result) => Ok(result),
+            Err(RegistryError::NotFound(_) | RegistryError::InvalidVersion) => {
+                Err(CallError::NotFound)
+            }
+            Err(RegistryError::NoReviewedRelease) => Err(CallError::NotReviewed),
+            Err(_) => Err(CallError::Unavailable),
+        }
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    runtime.block_on(async move {
+        let server = McpHttpServer::bind(port, env!("CARGO_PKG_VERSION").to_owned()).await?;
+        eprintln!(
+            "Skillstore Rust MCP listening on http://{}/mcp",
+            server.local_addr()?
+        );
+        server.serve(authorize, catalog, skills).await
+    })?;
+    Ok(())
+}

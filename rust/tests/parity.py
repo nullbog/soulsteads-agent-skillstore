@@ -17,6 +17,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 import unicodedata
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -205,13 +206,89 @@ def native_transports_parity(driver: Path) -> None:
                 assert agent.list_skills() == local.list_skills()
                 assert package.unpack(agent.package("fixture", "1.0.0")) == files
                 assert review._call("tracked_review_context", id=ticket["id"])["comparison"]["base"]["version"] == "1.0.0"
+                denied(lambda: agent._call("tracked_decide", id=ticket2["id"], decision="approve", note="not allowed"))
+                tracked_approved = review._call("tracked_decide", id=ticket2["id"], decision="approve", note="tracked fixture")
+                assert tracked_approved["status"] == "reviewed"
+                assert review._call("tracked_decide", id=ticket2["id"], decision="approve", note="tracked fixture") == tracked_approved
+                py_reviewer = AgentLibrary(local, {"actor": "reviewer", "kind": "human", "authenticated": True})
+                assert py_reviewer.tracked_decide(ticket2["id"], "approve", "tracked fixture") == tracked_approved
+                tracked_release = local.release("fixture", "1.2.0")
+                assert tracked_release["provenance"]["origin"] == {"type":"tracked_submission","id":ticket2["id"]}
+                assert package.unpack(local.package("fixture", "1.2.0")) == changed_files
+                assert sum(e["event_id"] == "tracked-approval-" + ticket2["id"] for e in local.audit(limit=0)) == 1
+                py_reviewer.tracked_decide(ticket["id"], "reject", "Python fixture")
+                assert review._call("tracked_decide", id=ticket["id"], decision="reject", note="Python fixture")["status"] == "rejected"
                 assert local.verify()["ok"]
                 assert other.info()["store_id"] == local.config()["store_id"]
+                native_remote = [str(cli), "--store", url]
+                remote_env = {**os.environ, "SKILLSTORE_TOKEN": old_agent}
+                out = subprocess.run([*native_remote, "search", "transport"], env=remote_env,
+                    capture_output=True, check=True, text=True, timeout=30)
+                assert json.loads(out.stdout) == local.list_skills("transport") and old_agent not in out.stdout
+                remote_target = base / "remote-install"
+                out = subprocess.run([*native_remote, "install", "--target", str(remote_target), "fixture"], env=remote_env,
+                    capture_output=True, check=True, text=True, timeout=30)
+                assert json.loads(out.stdout)["store"] == url
+                assert package.read_tree(remote_target / "fixture") == changed_files
                 subprocess.run(
                     [str(cli), "--store", str(root), "revoke", "foreign-agent"],
                     capture_output=True, text=True, check=True, timeout=30,
                 )
                 denied(other.info)
+            finally:
+                listener.terminate()
+                listener.wait(timeout=10)
+
+        with subprocess.Popen(
+            [str(cli), "--store", str(root), "serve-mcp", "--port", "0", "--skills"],
+            text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        ) as listener:
+            try:
+                assert select.select([listener.stderr], [], [], 10)[0], "native MCP HTTP did not start"
+                line = listener.stderr.readline().strip()
+                assert line.startswith("Skillstore Rust MCP listening on http://127.0.0.1:"), line
+                mcp_url = line.split()[-1]
+                def rpc(method, params=None, token=reviewer, protocol=None):
+                    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+                    if protocol is not None:
+                        headers["MCP-Protocol-Version"] = protocol
+                        headers["Mcp-Method"] = method
+                        params = {**(params or {}), "_meta": {
+                            "io.modelcontextprotocol/protocolVersion": protocol,
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                        }}
+                        if method == "resources/read":
+                            headers["Mcp-Name"] = params["uri"]
+                        if method == "tools/call":
+                            headers["Mcp-Name"] = params["name"]
+                    if token is not None:
+                        headers["Authorization"] = "Bearer " + token
+                    request = urllib.request.Request(mcp_url, headers=headers, data=json.dumps(
+                        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
+                    ).encode())
+                    with urllib.request.urlopen(request, timeout=5) as response:
+                        assert response.headers["Cache-Control"] == "no-store"
+                        return json.load(response)
+                try:
+                    rpc("initialize", token=None)
+                except urllib.error.HTTPError as error:
+                    assert error.code == 401 and error.headers["WWW-Authenticate"] == "Bearer"
+                else:
+                    raise AssertionError("unauthenticated Streamable MCP request succeeded")
+                assert rpc("initialize", {"protocolVersion": "2025-11-25"})["result"]["protocolVersion"] == "2025-11-25"
+                names = {tool["name"] for tool in rpc("tools/list")["result"]["tools"]}
+                assert names == {"skillstore_search", "skillstore_inspect"}
+                tool = rpc("tools/call", {"name": "skillstore_inspect", "arguments": {"name": "fixture"}})["result"]
+                assert not tool["isError"] and json.loads(tool["content"][0]["text"]) == local.release("fixture")
+                from skillstore import mcp_skills
+                protocol = "2026-07-28"
+                projected = rpc("skills/list", protocol=protocol)["result"]
+                assert projected["skills"] == mcp_skills.call(local, "skills/list", {})["skills"]
+                uri = projected["skills"][0]["uri"]
+                item = rpc("resources/read", {"uri": uri}, protocol=protocol)["result"]
+                assert item["contents"] == mcp_skills.call(local, "resources/read", {"uri": uri})["contents"]
+                vanished = rpc("resources/read", {"uri": uri.rsplit("/", 1)[0] + "/../private"}, protocol=protocol)
+                assert "error" in vanished and "contents" not in vanished
             finally:
                 listener.terminate()
                 listener.wait(timeout=10)
@@ -243,6 +320,58 @@ def native_transports_parity(driver: Path) -> None:
         assert content(3)["version"] == "1.0.0"
         assert content(4) == Installation(target).status(recover=False)
         assert package.read_tree(target / "fixture") == files
+
+
+def native_backup_parity(driver: Path) -> None:
+    from skillstore.backup import backup_hermes
+    from skillstore.restore import restore_hermes
+    from skillstore import tracking
+
+    cli = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-backup-parity-") as temp:
+        base = Path(temp)
+        profile = base / "profile"
+        profile.mkdir(mode=0o700)
+        skills = profile / "skills"
+        skills.mkdir(mode=0o700)
+        tool = skills / "demo"
+        tool.mkdir(mode=0o700)
+        (tool / "SKILL.md").write_text("Fixture instructions.\n")
+        executable = tool / "run.sh"
+        executable.write_text("#!/bin/sh\necho fixture\n")
+        executable.chmod(0o700)
+        (profile / "unrelated-secret").write_text("synthetic excluded secret")
+        snapshots = base / "snapshots"
+        snapshots.mkdir(mode=0o700)
+        def cmd(*args):
+            result = subprocess.run([str(cli), *args], capture_output=True, text=True, check=True, timeout=30)
+            return json.loads(result.stdout)
+        def verify(root):
+            assert (root / "skills/demo/SKILL.md").read_text() == "Fixture instructions.\n"
+            mode = stat.S_IMODE((root / "skills/demo/run.sh").stat().st_mode)
+            assert mode & 0o100 and mode & 0o077 == 0
+            assert not (root / "unrelated-secret").exists()
+
+        rust = cmd("backup-hermes", "--profile-root", str(profile), "--output", str(base / "rust.tar.gz"))
+        assert rust["files"] == 2 and stat.S_IMODE(Path(rust["archive"]).stat().st_mode) == 0o600
+        out = base / "python-restore"
+        restore_hermes(rust["archive"], rust["sha256"], str(out))
+        verify(out)
+        py = backup_hermes(str(profile), str(base / "python.tar.gz"))
+        out = base / "rust-restore"
+        cmd("restore-hermes", py["archive"], "--sha256", py["sha256"], "--output", str(out))
+        verify(out)
+        pwd = ("tracking", "--directory", str(snapshots))
+        native = cmd(*pwd, "backup", "--skills-root", str(skills))
+        assert cmd(*pwd, "list") == tracking.list_snapshots(str(snapshots))
+        out = base / "python-track-restore"
+        tracking.restore_snapshot(str(snapshots), native["snapshot"], str(out))
+        verify(out)
+        (tool / "SKILL.md").write_text("Fixture instructions.\n")  # Python creates a second compatible snapshot
+        peer = tracking.create_snapshot(str(snapshots), str(skills))
+        out = base / "rust-track-restore"
+        cmd(*pwd, "restore", peer["snapshot"], "--output", str(out))
+        verify(out)
 
 
 def candidate_cli_workflow(driver: Path) -> None:
@@ -1167,6 +1296,8 @@ def main() -> None:
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
     if sys.platform.startswith("linux") and os.geteuid() != 0:
         if driver.with_name("skillstore-rust").is_file():
+            native_backup_parity(driver)
+            print("PASS: Hermes and tracking backups restore across Python and Rust")
             native_transports_parity(driver)
             print("PASS: native private HTTP and MCP stdio interoperate with the Python client and state")
             candidate_cli_workflow(driver)

@@ -112,6 +112,120 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
 
 
+def managed_install_parity(driver: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-managed-target-") as temp:
+        base = Path(temp)
+        registry = LocalStore.init(base / "registry", ["reviewer"])
+        trees = {}
+        for version in ("1.0.0", "2.0.0"):
+            trees[version] = {"SKILL.md": (
+                f"---\nname: demo\ndescription: Install fixture\n---\nVersion {version}\n".encode(), False,
+            ), "scripts/check.sh": (f"#!/bin/sh\necho {version}\n".encode(), True)}
+            registry.submit(package.pack(trees[version]), version, make_actor("author"))
+            registry.review("demo", version, "approve", make_actor("reviewer"), "Fixture")
+
+        def install(target, version):
+            return json.loads(call(driver, "managed-install-fixture", str(target), str(registry.root), "demo", version))
+
+        def rollback(target, version):
+            return json.loads(call(driver, "managed-rollback-fixture", str(target), "demo", version))
+
+        target = base / "rust-target"
+        preview = json.loads(call(driver, "managed-preview-fixture", str(target), str(registry.root), "demo", "1.0.0"))
+        assert preview == Installation(target).preview(registry, "demo", "1.0.0", recover=False)
+        assert not target.exists() and not (base / ".skillstore-rust-target").exists()
+        installed = install(target, "1.0.0")
+        assert Installation(target).status()["installed"] == [{**installed, "local": "clean"}]
+        assert package.read_tree(target / "demo") == trees["1.0.0"]
+        preview = json.loads(call(driver, "managed-preview-fixture", str(target), str(registry.root), "demo", "2.0.0"))
+        assert preview == Installation(target).preview(registry, "demo", "2.0.0", recover=False)
+        assert install(target, "1.0.0") == installed
+        installed2 = install(target, "2.0.0")
+        assert Installation(target).status()["installed"] == [{**installed2, "local": "clean"}]
+        assert package.read_tree(target / "demo") == trees["2.0.0"]
+        py_rolled = Installation(target).rollback("demo", "1.0.0")
+        assert py_rolled["version"] == "1.0.0" and package.read_tree(target / "demo") == trees["1.0.0"]
+        rust_rolled = rollback(target, "2.0.0")
+        assert rust_rolled["version"] == "2.0.0" and package.read_tree(target / "demo") == trees["2.0.0"]
+
+        guarded = Installation(target)
+        session = guarded.session_begin("fixture hold")["session"]
+        blocked = subprocess.run(
+            [str(driver), "managed-rollback-fixture", str(target), "demo", "1.0.0"],
+            text=True, capture_output=True, timeout=30,
+        )
+        assert blocked.returncode != 0 and not blocked.stdout and "active registered sessions" in blocked.stderr
+        assert json.loads(call(driver, "managed-session-end-fixture", str(target), session)) == {"ended": session}
+        rust_session = json.loads(call(driver, "managed-session-begin-fixture", str(target), "Rust fixture hold"))
+        assert guarded.status()["sessions"][rust_session["session"]]["versions"]["demo"]["version"] == "2.0.0"
+        guarded.session_end(rust_session["session"])
+        local = target / "demo/SKILL.md"
+        saved = local.read_bytes()
+        local.write_bytes(saved + b"Local changes\n")
+        blocked = subprocess.run(
+            [str(driver), "managed-rollback-fixture", str(target), "demo", "1.0.0"],
+            text=True, capture_output=True, timeout=30,
+        )
+        assert blocked.returncode != 0 and "has local changes" in blocked.stderr
+        assert local.read_bytes() == saved + b"Local changes\n"
+        local.write_bytes(saved)
+
+        # Reverse direction: Python upgrade snapshot is readable offline in Rust.
+        py_target = base / "python-target"
+        existing = Installation(py_target)
+        existing.install(registry, "demo", "1.0.0")
+        existing.install(registry, "demo", "2.0.0")
+        moved = base / "unavailable-registry"
+        registry.root.rename(moved)
+        try:
+            result = rollback(py_target, "1.0.0")
+            assert result["version"] == "1.0.0" and package.read_tree(py_target / "demo") == trees["1.0.0"]
+        finally:
+            moved.rename(registry.root)
+
+        retry_target = base / "interrupted"
+        retry = Installation(retry_target)
+        retry.install(registry, "demo", "1.0.0")
+        original = Installation._recover
+        def interrupt(install_target):
+            if (install_target.meta / "transaction.json").exists():
+                raise OSError("interrupted before applying the tested upgrade")
+            return original(install_target)
+        try:
+            with patch.object(Installation, "_recover", interrupt):
+                retry.install(registry, "demo", "2.0.0")
+        except OSError as exc:
+            assert "interrupted" in str(exc)
+        else:
+            raise AssertionError("Python unexpectedly finished the interrupted installation")
+        replay = json.loads(call(driver, "managed-recover-fixture", str(retry_target)))
+        assert replay["version"] == "2.0.0" and package.read_tree(retry_target / "demo") == trees["2.0.0"]
+        assert json.loads(call(driver, "managed-recover-fixture", str(retry_target))) is None
+        assert Installation(retry_target).status()["installed"] == [{**replay, "local": "clean"}]
+
+        removed = json.loads(call(driver, "managed-uninstall-fixture", str(target), "demo"))
+        assert not (target / "demo").exists()
+        assert json.loads(call(driver, "managed-status-fixture", str(target))) == guarded.status(recover=False)
+        assert guarded.status()["removed"] == [removed]
+        assert json.loads(call(driver, "managed-uninstall-fixture", str(target), "demo")) == removed
+        assert guarded.rollback("demo", "2.0.0")["version"] == "2.0.0"
+
+        # Python's uninstall can stop after intent creation. Rust must finish
+        # the move and record a tombstone that Python can roll back offline.
+        try:
+            with patch.object(Installation, "_recover", interrupt):
+                retry.uninstall("demo")
+        except OSError as exc:
+            assert "interrupted" in str(exc)
+        else:
+            raise AssertionError("Python unexpectedly finished its interrupted uninstall")
+        tombstone = json.loads(call(driver, "managed-recover-fixture", str(retry_target)))
+        assert tombstone["version"] == "2.0.0" and not (retry_target / "demo").exists()
+        assert retry.status()["removed"] == [tombstone]
+        assert rollback(retry_target, "2.0.0")["version"] == "2.0.0"
+
+
+
 def metadata_journal_codec_parity(driver: Path) -> None:
     files = {"SKILL.md": (b"---\nname: demo\ndescription: Review fixture\n---\nBody\n", False)}
     with tempfile.TemporaryDirectory(prefix="skillstore-review-journal-") as temp:
@@ -820,6 +934,8 @@ def main() -> None:
     audit_hash_parity(driver)
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
     if sys.platform.startswith("linux") and os.geteuid() != 0:
+        managed_install_parity(driver)
+        print("PASS: Rust and Python share managed installs and can roll back each other’s updates offline")
         rust_review_workflow(driver)
         print("PASS: Native Rust review policy and decisions work with Python install and verification")
         metadata_journal_codec_parity(driver)

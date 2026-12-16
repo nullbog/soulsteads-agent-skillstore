@@ -106,6 +106,73 @@ fn main() -> Result<(), Box<dyn Error>> {
             std::io::stdout().lock().write_all(&transaction.encode()?)?;
         }
         #[cfg(target_os = "linux")]
+        [cmd, target, registry, name, version @ ..]
+            if cmd == "managed-install-fixture" && version.len() <= 1 =>
+        {
+            let chosen = version.first().map(String::as_str);
+            println!(
+                "{}",
+                skillstore_port::managed_install::install(target, registry, name, chosen)?
+            );
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, target, name, version] if cmd == "managed-rollback-fixture" => {
+            println!(
+                "{}",
+                skillstore_port::managed_install::rollback(target, name, version)?
+            );
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, target, registry, name, version @ ..]
+            if cmd == "managed-preview-fixture" && version.len() <= 1 =>
+        {
+            println!(
+                "{}",
+                skillstore_port::managed_install::preview(
+                    target,
+                    registry,
+                    name,
+                    version.first().map(String::as_str),
+                    false
+                )?
+            );
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, target, name] if cmd == "managed-uninstall-fixture" => {
+            println!(
+                "{}",
+                skillstore_port::managed_install::uninstall(target, name)?
+            );
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, target] if cmd == "managed-status-fixture" => {
+            println!(
+                "{}",
+                skillstore_port::managed_install::status(target, false)?
+            );
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, target, label] if cmd == "managed-session-begin-fixture" => {
+            println!(
+                "{}",
+                skillstore_port::managed_install::session_begin(target, label)?
+            );
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, target, token] if cmd == "managed-session-end-fixture" => {
+            println!(
+                "{}",
+                skillstore_port::managed_install::session_end(target, token)?
+            );
+        }
+        #[cfg(target_os = "linux")]
+        [cmd, target] if cmd == "managed-recover-fixture" => {
+            println!(
+                "{}",
+                json!(skillstore_port::managed_install::recover(target)?)
+            );
+        }
+        #[cfg(target_os = "linux")]
         [cmd, registry, name, version, who, kind, decision, note]
             if cmd == "apply-decision-fixture" =>
         {

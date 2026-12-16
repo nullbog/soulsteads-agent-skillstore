@@ -10,6 +10,10 @@ mod frontmatter;
 #[cfg(target_os = "linux")]
 pub mod init;
 #[cfg(target_os = "linux")]
+pub mod install_layout;
+#[cfg(target_os = "linux")]
+pub mod managed_install;
+#[cfg(target_os = "linux")]
 pub mod metadata_journal;
 pub mod package;
 #[cfg(target_os = "linux")]

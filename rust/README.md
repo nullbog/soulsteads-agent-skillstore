@@ -42,8 +42,11 @@ The experimental Linux admission path stages a pending package and writes its
 Python-compatible journal without replacing a prior transaction. Rust and Python can replay the tested closed submit
 intents, append the audit receipt once, and publish the pending release. Rust can also approve, reject, and withdraw with the local reviewer policy and
 recover the tested single-release decision journals. General metadata recovery
-(proposals and other multi-record operations), managed installs and rollback
-are not implemented. Do not use the internal qualification driver on production stores. Use disposable
+(proposals and other multi-record operations) is not implemented. The Linux
+managed installer supports preview, install/update, uninstall, registered
+session holds, and offline rollback on external-state targets. Python and
+Rust share receipts, backups and the tested interrupted-operation journals.
+Legacy state migration and the public installer CLI remain outstanding. Do not use the internal qualification driver on production stores. Use disposable
 copies for cross-implementation tests.
 Before removing Python, prove that the complete workflows work on supported
 platforms and verify a clean rollback using data the Rust build wrote.

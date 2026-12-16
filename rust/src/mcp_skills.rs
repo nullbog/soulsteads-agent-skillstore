@@ -214,6 +214,41 @@ fn tag_name(tag: Option<&Tag>) -> Result<Option<&str>, ()> {
     Err(())
 }
 
+// Core implicit inference happens before this call. Explicit !!int also uses
+// Python's integer constructor, where underscores between digits are accepted
+// (and one underscore immediately after a radix prefix is permitted).
+fn integer(text: &str) -> Result<Value, ()> {
+    fn digits(raw: &str, radix: u32) -> Result<String, ()> {
+        if !raw.split('_').all(|part| {
+            !part.is_empty() && part.chars().all(|ch| ch.is_ascii() && ch.is_digit(radix))
+        }) {
+            return Err(());
+        }
+        Ok(raw.replace('_', ""))
+    }
+
+    let prefixed = text
+        .strip_prefix("0o")
+        .map(|d| (d, 8))
+        .or_else(|| text.strip_prefix("0x").map(|d| (d, 16)));
+    if let Some((raw, radix)) = prefixed {
+        let value = digits(raw.strip_prefix('_').unwrap_or(raw), radix)?;
+        return u64::from_str_radix(&value, radix)
+            .map(Value::from)
+            .map_err(|_| ());
+    }
+    let text = text.trim();
+    if let Some(raw) = text.strip_prefix('-') {
+        let value = digits(raw, 10)?;
+        return format!("-{value}")
+            .parse::<i64>()
+            .map(Value::from)
+            .map_err(|_| ());
+    }
+    let value = digits(text.strip_prefix('+').unwrap_or(text), 10)?;
+    value.parse::<u64>().map(Value::from).map_err(|_| ())
+}
+
 fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value, ()> {
     let explicit = tag_name(tag)?;
     let infer = matches!(style, TScalarStyle::Plain)
@@ -244,22 +279,7 @@ fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value,
             "false" | "no" | "off" => Ok(false.into()),
             _ => Err(()),
         },
-        "int" => {
-            if let Some(digits) = text.strip_prefix("0o") {
-                u64::from_str_radix(digits, 8)
-                    .map(Value::from)
-                    .map_err(|_| ())
-            } else if let Some(digits) = text.strip_prefix("0x") {
-                u64::from_str_radix(digits, 16)
-                    .map(Value::from)
-                    .map_err(|_| ())
-            } else {
-                text.parse::<i64>()
-                    .map(Value::from)
-                    .or_else(|_| text.parse::<u64>().map(Value::from))
-                    .map_err(|_| ())
-            }
-        }
+        "int" => integer(&text),
         "float" => {
             // Python's allow_nan=False rejects all non-finite Core spellings.
             let parsed = text.parse::<f64>().map_err(|_| ())?;
@@ -639,6 +659,22 @@ mod tests {
 
     fn select(uri: &str) -> Map<String, Value> {
         Map::from_iter([("uri".into(), Value::String(uri.into()))])
+    }
+
+    #[test]
+    fn core_integer_bounds_are_exact_and_never_round_or_stringify() {
+        assert_eq!(
+            integer("18_446_744_073_709_551_615").unwrap(),
+            json!(u64::MAX)
+        );
+        assert_eq!(
+            integer("-9_223_372_036_854_775_808").unwrap(),
+            json!(i64::MIN)
+        );
+        assert!(integer("18446744073709551616").is_err());
+        assert!(integer("-9223372036854775809").is_err());
+        assert!(integer("1__000").is_err());
+        assert!(integer("0x__ff").is_err());
     }
 
     #[test]

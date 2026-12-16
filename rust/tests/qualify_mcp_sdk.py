@@ -102,6 +102,19 @@ async def http(url, token, store, reviewed):
 
         discovery = await modern("server/discover")
         assert mcp_skills.EXTENSION in discovery["capabilities"]["extensions"]
+        uri = "skill://versions/1.0.0/mcp-fixture/SKILL.md"
+        expected_skill = mcp_skills.call(store, "skills/get", {"uri": uri})["skill"]
+        assert expected_skill["frontmatter"]["metadata"] == {
+            "decimal": 1000,
+            "negative": -1000,
+            "hex": 255,
+            "octal": 63,
+            "unsigned_max": 18446744073709551615,
+            "quoted_above": "18446744073709551616",
+            "plain_separator": "1_000",
+        }
+        assert (await modern("skills/get", uri=uri))["skill"] == expected_skill
+        assert (await modern("skills/list"))["skills"] == mcp_skills.call(store, "skills/list", {})["skills"]
         expected = mcp_skills.call(store, "resources/list", {})["resources"]
         observed = (await modern("resources/list"))["resources"]
         assert observed == expected
@@ -120,7 +133,16 @@ def main():
     with tempfile.TemporaryDirectory(prefix="skillstore-mcp-sdk-fixture-") as folder:
         base = Path(folder).resolve()
         store = LocalStore.init(base / "registry", ["reviewer"])
-        skill = {"SKILL.md": (b"---\nname: mcp-fixture\ndescription: Real client fixture.\n---\nBody\n", False),
+        skill = {"SKILL.md": (b"---\nname: mcp-fixture\ndescription: Real client fixture.\n"
+                            b"metadata:\n"
+                            b"  decimal: !!int ' 1_000 '\n"
+                            b"  negative: !!int '-1_000'\n"
+                            b"  hex: !!int '0x_FF'\n"
+                            b"  octal: !!int '0o_77'\n"
+                            b"  unsigned_max: 18446744073709551615\n"
+                            b"  quoted_above: '18446744073709551616'\n"
+                            b"  plain_separator: 1_000\n"
+                            b"---\nBody\n", False),
                  "assets/example.wasm": (b"\x00asm\x01\x00\x00\x00", False)}
         store.submit(package.pack(skill), "1.0.0", make_actor("author"))
         reviewed = store.review("mcp-fixture", "1.0.0", "approve", make_actor("reviewer"))

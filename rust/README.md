@@ -58,6 +58,13 @@ does not contact a model, and requires Hermes without Python Skillstore.
 - Registry paths are validated before opening entries, and entry symlinks are not
   followed. Unknown or pending registry journals are not interpreted by the
   read-only registry layer.
+- MCP Skills projection has a known integer compatibility limit. It emits
+  integers exactly from `-9223372036854775808` to `18446744073709551615`. Python
+  currently projects larger integers too. Rust does not round or stringify
+  those numbers: a reviewed skill containing one is omitted from
+  `skills/list`, and its Skills lookup is rejected. Quoted numeric strings
+  remain strings. Quote large numeric identifiers if they are meant to be
+  strings. This limit applies to the MCP projection, not registry admission.
 - The Rust candidate's help text is not a byte-for-byte copy of Python's. Error
   codes and JSON details remain the contract for scripts.
 

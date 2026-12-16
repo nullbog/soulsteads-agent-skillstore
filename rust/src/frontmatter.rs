@@ -285,6 +285,7 @@ fn parse_int(s: &str) -> Option<BigInt> {
         (false, clean.strip_prefix('+').unwrap_or(&clean))
     };
     let parse = |v: &str, radix| {
+        let v = v.trim();
         if v.is_empty() || v.starts_with(['+', '-']) {
             None
         } else {
@@ -297,6 +298,13 @@ fn parse_int(s: &str) -> Option<BigInt> {
         parse(v, 2)?
     } else if let Some(v) = value.strip_prefix("0x") {
         parse(v, 16)?
+    } else if let Some(v) = value
+        .strip_prefix("0o")
+        .or_else(|| value.strip_prefix("0O"))
+    {
+        // Explicit YAML 1.1 integer tags use PyYAML's int(value, 8)
+        // fallback for an octal prefix. Plain 0o… is still a string.
+        parse(v, 8)?
     } else if let Some(v) = value.strip_prefix('0') {
         parse(v, 8)?
     } else if value.contains(':') {

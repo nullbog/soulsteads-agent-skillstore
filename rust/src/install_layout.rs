@@ -269,11 +269,14 @@ impl InstallationLayout {
             reject_pending(&metadata)?;
         }
         let lock = open_lock(&metadata, create)?;
-        match fs::flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => {}
+        let lock = match crate::platform::FlockGuard::acquire(
+            lock,
+            FlockOperation::NonBlockingLockExclusive,
+        ) {
+            Ok(guard) => guard,
             Err(Errno::AGAIN) => return Err(LayoutError::Busy),
             Err(error) => return Err(io_step("take exclusive Skillstore lock")(error)),
-        }
+        };
         let guard = LockedLayout {
             layout: Self {
                 target_path: self.target_path.clone(),
@@ -366,7 +369,7 @@ pub struct LockedLayout {
     parent: OwnedFd,
     target: OwnedFd,
     metadata: OwnedFd,
-    lock: OwnedFd,
+    lock: crate::platform::FlockGuard<OwnedFd>,
 }
 
 impl LockedLayout {

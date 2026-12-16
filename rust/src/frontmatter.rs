@@ -2,12 +2,14 @@
 //!
 //! yaml-rust2 is used only for syntax and events. Its normal Core-schema
 //! loader does not use the same scalar resolver as PyYAML SafeLoader.
-//! Compatibility limits here are explicit: resource-heavy documents and
-//! integers outside signed i128 are rejected; uncommon Python-only scalar
-//! key representations, numeric coercions, and parser diagnostics can differ.
+//! Compatibility limits here are explicit: resource-heavy documents are
+//! rejected, and some uncommon scalar key representations and parser
+//! diagnostics can differ.
 //! The separate MCP YAML 1.2 projection is not implemented by this reader.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use num_bigint::BigInt;
+use num_traits::FromPrimitive;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -26,7 +28,7 @@ enum Atom {
     Str(String),
     Bool(bool),
     Binary(Vec<u8>),
-    Int(i128),
+    Int(BigInt),
     Float(f64),
     Null,
     Timestamp(String),
@@ -228,30 +230,41 @@ fn timestamp(s: &str) -> Result<String, String> {
     }
     Ok(result)
 }
-fn parse_int(s: &str) -> Option<i128> {
+fn parse_int(s: &str) -> Option<BigInt> {
     let clean = s.replace('_', "");
-    let neg = clean.starts_with('-');
-    let value = clean.trim_start_matches(['+', '-']);
-    let result = if value == "0" {
-        0
+    // Stay within the bounded decimal conversion budget of the validator.
+    const MAX_INTEGER_BYTES: usize = 4096;
+    if clean.len() > MAX_INTEGER_BYTES {
+        return None;
+    }
+    let (negative, value) = if let Some(tail) = clean.strip_prefix('-') {
+        (true, tail)
+    } else {
+        (false, clean.strip_prefix('+').unwrap_or(&clean))
+    };
+    let parse = |v: &str, radix| {
+        if v.is_empty() || v.starts_with(['+', '-']) {
+            None
+        } else {
+            BigInt::parse_bytes(v.as_bytes(), radix)
+        }
+    };
+    let number = if value == "0" {
+        BigInt::from(0)
     } else if let Some(v) = value.strip_prefix("0b") {
-        u128::from_str_radix(v, 2).ok()?
+        parse(v, 2)?
     } else if let Some(v) = value.strip_prefix("0x") {
-        u128::from_str_radix(v, 16).ok()?
+        parse(v, 16)?
     } else if let Some(v) = value.strip_prefix('0') {
-        u128::from_str_radix(v, 8).ok()?
+        parse(v, 8)?
     } else if value.contains(':') {
-        value.split(':').try_fold(0u128, |out, part| {
-            out.checked_mul(60)?.checked_add(part.parse::<u128>().ok()?)
+        value.split(':').try_fold(BigInt::from(0), |out, part| {
+            Some(out * 60 + parse(part, 10)?)
         })?
     } else {
-        value.parse().ok()?
+        parse(value, 10)?
     };
-    if neg && result == (1u128 << 127) {
-        return Some(i128::MIN);
-    }
-    let result = i128::try_from(result).ok()?;
-    Some(if neg { -result } else { result })
+    Some(if negative { -number } else { number })
 }
 fn parse_float(s: &str) -> Option<f64> {
     let raw = s.replace('_', "").to_ascii_lowercase();
@@ -355,7 +368,7 @@ enum Key<'a> {
     Str(&'a str),
     Timestamp(&'a str),
     Binary(&'a [u8]),
-    Int(i128),
+    Int(BigInt),
     Float(u64),
     NaN(Id),
     Null,
@@ -366,13 +379,11 @@ fn key(node: &Node, id: Id) -> Result<Key<'_>, String> {
         Node::Scalar(Atom::Value) => Key::Str("="),
         Node::Scalar(Atom::Timestamp(s)) => Key::Timestamp(s),
         Node::Scalar(Atom::Binary(v)) => Key::Binary(v),
-        Node::Scalar(Atom::Bool(v)) => Key::Int(i128::from(*v)),
-        Node::Scalar(Atom::Int(v)) => Key::Int(*v),
+        Node::Scalar(Atom::Bool(v)) => Key::Int(BigInt::from(u8::from(*v))),
+        Node::Scalar(Atom::Int(v)) => Key::Int(v.clone()),
         Node::Scalar(Atom::Float(v)) if v.is_nan() => Key::NaN(id),
-        Node::Scalar(Atom::Float(v))
-            if v.fract() == 0.0 && *v >= i128::MIN as f64 && *v < -(i128::MIN as f64) =>
-        {
-            Key::Int(*v as i128)
+        Node::Scalar(Atom::Float(v)) if v.is_finite() && v.fract() == 0.0 => {
+            Key::Int(BigInt::from_f64(*v).expect("finite integer-valued f64"))
         }
         Node::Scalar(Atom::Float(v)) => Key::Float(v.to_bits()),
         Node::Scalar(Atom::Null) => Key::Null,

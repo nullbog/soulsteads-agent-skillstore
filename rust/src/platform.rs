@@ -1,10 +1,36 @@
-//! Kernel-enforced, descriptor-relative, exclusive publication.
+//! Descriptor-relative publication and advisory lock helpers.
 
 use rustix::{
-    fs::{renameat_with, RenameFlags},
+    fs::{flock, renameat_with, FlockOperation, RenameFlags},
     io::{Errno, Result},
 };
 use std::{ffi::OsStr, os::fd::AsFd, os::unix::ffi::OsStrExt};
+
+/// Unlock before closing. Even CLOEXEC descriptors can survive briefly in a
+/// concurrent fork/exec, and flock is tied to the last open file description.
+#[derive(Debug)]
+pub(crate) struct FlockGuard<F: AsFd>(F);
+
+impl<F: AsFd> FlockGuard<F> {
+    pub(crate) fn acquire(fd: F, operation: FlockOperation) -> Result<Self> {
+        flock(&fd, operation)?;
+        Ok(Self(fd))
+    }
+}
+
+impl<F: AsFd> std::ops::Deref for FlockGuard<F> {
+    type Target = F;
+
+    fn deref(&self) -> &F {
+        &self.0
+    }
+}
+
+impl<F: AsFd> Drop for FlockGuard<F> {
+    fn drop(&mut self) {
+        while matches!(flock(&self.0, FlockOperation::Unlock), Err(Errno::INTR)) {}
+    }
+}
 
 #[cfg(target_os = "macos")]
 const FLAGS: RenameFlags = RenameFlags::NOREPLACE.union(
@@ -70,6 +96,25 @@ pub(crate) fn rename_directory_noreplace(
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn explicitly_unlocks_even_if_the_file_description_is_still_open() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("lock");
+        let original = fs::File::create(&path).unwrap();
+        let inherited = original.try_clone().unwrap();
+        let other = fs::File::open(path).unwrap();
+        let guard =
+            FlockGuard::acquire(original, FlockOperation::NonBlockingLockExclusive).unwrap();
+        assert_eq!(
+            flock(&other, FlockOperation::NonBlockingLockExclusive),
+            Err(Errno::AGAIN)
+        );
+        drop(guard);
+        let next = FlockGuard::acquire(other, FlockOperation::NonBlockingLockExclusive).unwrap();
+        drop(inherited);
+        drop(next);
+    }
 
     #[test]
     fn publishes_between_parent_descriptors_and_never_replaces() {

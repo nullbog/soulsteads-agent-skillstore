@@ -80,9 +80,12 @@ pub fn decide(
         },
         |context| {
             let lock = private_regular(&root, ".lock").map_err(global)?;
-            fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
-                .map_err(phase("lock global registry for tracked decision"))
-                .map_err(global)?;
+            let _lock = crate::platform::FlockGuard::acquire(
+                lock,
+                FlockOperation::NonBlockingLockExclusive,
+            )
+            .map_err(phase("lock global registry for tracked decision"))
+            .map_err(global)?;
             reject_existing(
                 &root,
                 ".transaction.json",

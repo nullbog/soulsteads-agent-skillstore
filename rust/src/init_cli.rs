@@ -175,7 +175,7 @@ fn adopt(
     // that a concurrent writer might have acquired. Never publish store.json
     // until audit, package directories, and the private lock are durable.
     let lock = create_file(&root, ".lock")?;
-    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
+    let lock = crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockExclusive)
         .map_err(phase("acquire exclusive new registry lock"))?;
     lock.sync_all()
         .map_err(|e| InitError::Io("sync new registry lock", e))?;
@@ -215,7 +215,7 @@ fn adopt(
         inventory(fd, &[])?;
     }
     for (name, file) in [
-        (".lock", &lock),
+        (".lock", &*lock),
         ("audit.jsonl", &audit),
         (CONFIG_STAGE, &stage),
     ] {

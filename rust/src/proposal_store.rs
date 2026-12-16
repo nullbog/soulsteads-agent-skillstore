@@ -58,7 +58,7 @@ fn encode(value: &Value) -> Result<Vec<u8>, PrepareError> {
     }
     Ok(payload)
 }
-fn root_lock(path: &Path) -> Result<(OwnedFd, OwnedFd), PrepareError> {
+fn root_lock(path: &Path) -> Result<(OwnedFd, crate::platform::FlockGuard<OwnedFd>), PrepareError> {
     let root = fs::open(path, directory_flags(), Mode::empty()).map_err(phase("open registry"))?;
     let stat = fs::fstat(&root).map_err(phase("inspect registry"))?;
     let user = rustix::process::geteuid().as_raw();
@@ -66,7 +66,8 @@ fn root_lock(path: &Path) -> Result<(OwnedFd, OwnedFd), PrepareError> {
         return Err(error("registry is not owned safely by the non-root caller"));
     }
     let lock = private_regular(&root, ".lock")?;
-    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(phase("lock registry"))?;
+    let lock = crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockExclusive)
+        .map_err(phase("lock registry"))?;
     Ok((root, lock))
 }
 fn snapshot(

@@ -251,8 +251,9 @@ fn prepare_inner(
         ));
     }
     let lock = private_regular(&root, ".lock")?;
-    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
-        .map_err(phase("acquire the registry write lock"))?;
+    let _lock =
+        crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockExclusive)
+            .map_err(phase("acquire the registry write lock"))?;
     let config: Value = serde_json::from_slice(&read_bounded(
         private_regular(&root, "store.json")?,
         MAX_CONFIG,
@@ -533,8 +534,9 @@ pub fn recover(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareErro
         ));
     }
     let lock = private_regular(&root, ".lock")?;
-    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
-        .map_err(phase("acquire the registry recovery lock"))?;
+    let _lock =
+        crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockExclusive)
+            .map_err(phase("acquire the registry recovery lock"))?;
     let Some(raw) = journal_bytes(&root, crate::submit_intent::MAX_JOURNAL_BYTES)? else {
         return Ok(None);
     };
@@ -642,8 +644,9 @@ pub fn recover_decision(root_path: impl AsRef<Path>) -> Result<Option<Value>, Pr
         ));
     }
     let lock = private_regular(&root, ".lock")?;
-    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
-        .map_err(phase("acquire the registry decision recovery lock"))?;
+    let _lock =
+        crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockExclusive)
+            .map_err(phase("acquire the registry decision recovery lock"))?;
     let Some(raw) = journal_bytes(&root, MAX_METADATA_JOURNAL)? else {
         return Ok(None);
     };
@@ -863,8 +866,9 @@ fn decide_inner(
         ));
     }
     let lock = private_regular(&root, ".lock")?;
-    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
-        .map_err(phase("acquire the registry review lock"))?;
+    let _lock =
+        crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockExclusive)
+            .map_err(phase("acquire the registry review lock"))?;
     reject_existing(
         &root,
         JOURNAL,

@@ -359,11 +359,14 @@ pub fn migrate_state(path: impl AsRef<Path>) -> Result<Migration, MigrationError
         Err(error) => return Err(io_step("open existing migration lock")(error)),
     };
     lock_mode(&stat(&lock)?)?;
-    match fs::flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => {}
+    let lock = match crate::platform::FlockGuard::acquire(
+        lock,
+        FlockOperation::NonBlockingLockExclusive,
+    ) {
+        Ok(guard) => guard,
         Err(Errno::AGAIN) => return Err(MigrationError::Busy),
         Err(error) => return Err(io_step("take migration lock")(error)),
-    }
+    };
     binding.verify(legacy, &state, &lock)?;
     no_pending(&state)?;
     verify_idle(&state)?;

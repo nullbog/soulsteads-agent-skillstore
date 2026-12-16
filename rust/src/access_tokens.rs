@@ -1,6 +1,6 @@
 //! Read and maintain the Python-compatible, hash-only registry access table.
 use rustix::fs::{fchmod, mkdirat, statat};
-use rustix::fs::{flock, open, openat, renameat, unlinkat, AtFlags, FlockOperation, Mode, OFlags};
+use rustix::fs::{open, openat, renameat, unlinkat, AtFlags, FlockOperation, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -155,7 +155,7 @@ fn private_file(dir: &File, name: &str) -> io::Result<File> {
     )?))
 }
 
-fn lock(root: &File) -> io::Result<File> {
+fn lock(root: &File) -> io::Result<crate::platform::FlockGuard<File>> {
     let file = File::from(openat(
         root,
         ".lock",
@@ -163,7 +163,8 @@ fn lock(root: &File) -> io::Result<File> {
         Mode::RUSR | Mode::WUSR,
     )?);
     check(&file, false)?;
-    flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+    let file =
+        crate::platform::FlockGuard::acquire(file, FlockOperation::NonBlockingLockExclusive)?;
     match statat(root, ".transaction.json", AtFlags::SYMLINK_NOFOLLOW) {
         Ok(_) => {
             return Err(invalid(

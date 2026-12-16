@@ -651,13 +651,15 @@ impl Registry {
         action: impl FnOnce(&OwnedFd) -> Result<T, RegistryError>,
     ) -> Result<T, RegistryError> {
         let lock = regular_at(&self.root, ".lock")?;
-        fs::flock(&lock, FlockOperation::NonBlockingLockShared).map_err(|error| {
-            if error == Errno::AGAIN {
-                RegistryError::Busy
-            } else {
-                access_error(".lock", error)
-            }
-        })?;
+        let _lock =
+            crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockShared)
+                .map_err(|error| {
+                    if error == Errno::AGAIN {
+                        RegistryError::Busy
+                    } else {
+                        access_error(".lock", error)
+                    }
+                })?;
         match fs::statat(&self.root, ".transaction.json", AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => Err(RegistryError::PendingTransaction),
             Err(Errno::NOENT) => action(&self.root),

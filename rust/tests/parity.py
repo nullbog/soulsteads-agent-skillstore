@@ -1147,6 +1147,7 @@ def package_validation_parity(driver: Path) -> None:
         ({"SKILL.md": (b"---\nname: demo\ndescription: 1e3\nlicense: 012\ncompatibility: 2026-01-02\n---\nBody\n", False)}, None),
         ({"SKILL.md": (b"---\nname: demo\ndescription: Fixture\nmetadata: {encoded: !!binary YQ==}\n!!binary Yic=: value\n!!binary AP8K: second\n---\nBody\n", False)}, None),
         ({"SKILL.md": (b"---\nname: demo\ndescription: !!binary Wmk=\nmetadata:\n  value: !!binary |\n    YWJj\n    ZGVm\n---\nBody\n", False)}, None),
+        ({"SKILL.md": (b"---\nname: demo\ndescription: Fixture\nmetadata: {precise: -340282366920938463463374607431768211456}\n340282366920938463463374607431768211456: decimal\n0x100000000000000000000000000000000: hexadecimal\n3.402823669209385e+38: float-overwrites-int\n---\nBody\n", False)}, None),
         ({"SKILL.md": (fixed + b"x\n" * 501, False)}, None),
     ]
     with tempfile.TemporaryDirectory(prefix="skillstore-validation-parity-") as temp:

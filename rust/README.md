@@ -39,7 +39,9 @@ To assemble a local, unshipped Linux or macOS test archive from an already built
 executable, pass its absolute path and an existing private output directory to
 `rust/scripts/package-candidate.sh`. It does not install or publish files. The
 optional Hermes adapters are unchanged; the archive does not include the Python
-Skillstore core.
+Skillstore core. On Linux, `rust/scripts/package-candidate-deb.sh` also builds
+an opt-in Debian candidate under a separate path. CI checks the extracted
+package and builds a local candidate container; neither is published.
 
 The existing Chromium management suite also runs against the native service.
 To check the optional adapters on a trusted Hermes checkout, run

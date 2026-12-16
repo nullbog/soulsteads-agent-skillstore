@@ -70,3 +70,18 @@ jobs:
           export SKILLSTORE_TEST_NATIVE="$PWD/rust/target/debug/skillstore-rust"
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_management_browser.py
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_git_remote.py -k 'local_checkout or remote_ref_refresh'
+      - name: Qualify the Linux Debian package and native container candidate
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          scratch="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/rust-skillstore-deb.XXXXXXXX")"
+          mkdir "$scratch/debian" "$scratch/extracted" "$scratch/image"
+          bash rust/scripts/package-candidate-deb.sh "$(pwd -P)/rust/target/debug/skillstore-rust" "$scratch/debian" >"$scratch/digest"
+          sha256sum -c "$scratch/digest"
+          dpkg-deb -x "$scratch/debian/"*.deb "$scratch/extracted"
+          test ! -e "$scratch/extracted/usr/bin"
+          bin="$(find "$scratch/extracted" -path '*/bin/soulsteads-skillstore' -type f)"
+          python -B scripts/qualify_release.py --skillstore "$bin" --scratch "$scratch"
+          cp "$scratch/debian/"*.deb "$scratch/image/candidate.deb"
+          docker build -f rust/Dockerfile.candidate -t localhost/skillstore-rust-candidate:parity "$scratch/image"
+          bash rust/tests/qualify_container.sh docker localhost/skillstore-rust-candidate:parity

@@ -38,9 +38,10 @@ The exact-version reader requires an existing registry lock and refuses pending
 transactions. Fresh initialization is Linux-only and requires an unused path
 under an existing user-owned parent. It refuses to replace or adopt existing
 paths. A Linux-only staging helper can write private, unpublished package trees.
-The submit-intent codec matches Python's v1 journal envelope and checks the
-bound metadata bytes. It neither writes the journal nor replays it.
-Rust cannot mutate or recover a populated registry yet. Use disposable
+The experimental Linux admission path stages a pending package and writes its
+Python-compatible journal without replacing a prior transaction. Only Python
+can replay that journal, append its audit receipt, and publish the release in
+this slice. Do not use the internal qualification driver on production stores. Use disposable
 copies for cross-implementation tests.
 Before removing Python, prove that the complete workflows work on supported
 platforms and verify a clean rollback using data the Rust build wrote.

@@ -53,7 +53,17 @@ pub fn read_tree(path: impl AsRef<Path>) -> Result<Tree, TreeError> {
 }
 
 pub(crate) fn read_tree_at(root: impl AsFd) -> Result<Tree, TreeError> {
+    read_with_policy(root, false)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read_exact_tree_at(root: impl AsFd) -> Result<Tree, TreeError> {
+    read_with_policy(root, true)
+}
+
+fn read_with_policy(root: impl AsFd, exact: bool) -> Result<Tree, TreeError> {
     let mut scan = Scan {
+        exact,
         files: Tree::new(),
         total: 0,
         visited: 0,
@@ -63,6 +73,7 @@ pub(crate) fn read_tree_at(root: impl AsFd) -> Result<Tree, TreeError> {
 }
 
 struct Scan {
+    exact: bool,
     files: Tree,
     total: usize,
     visited: usize,
@@ -94,7 +105,7 @@ impl Scan {
 
             let listed = fs::statat(current, raw, AtFlags::SYMLINK_NOFOLLOW)?;
             match FileType::from_raw_mode(listed.st_mode) {
-                FileType::Directory if name == "__pycache__" => {}
+                FileType::Directory if !self.exact && name == "__pycache__" => {}
                 FileType::Directory => {
                     let dir = fs::openat(current, raw, directory_flags(), Mode::empty())?;
                     if !same_inode(&listed, &fs::fstat(&dir)?) {
@@ -104,7 +115,7 @@ impl Scan {
                     }
                     self.walk(&dir, &relative, depth + 1)?;
                 }
-                FileType::RegularFile if name.ends_with(".pyc") => {}
+                FileType::RegularFile if !self.exact && name.ends_with(".pyc") => {}
                 FileType::RegularFile => {
                     path_check(&relative).map_err(|e| reject(e.to_string()))?;
                     if listed.st_size > MAX_FILE_BYTES as _ {
@@ -121,6 +132,7 @@ impl Scan {
                     let opened = fs::fstat(&fd)?;
                     if FileType::from_raw_mode(opened.st_mode) != FileType::RegularFile
                         || !same_inode(&listed, &opened)
+                        || (self.exact && opened.st_nlink != 1)
                     {
                         return Err(reject(format!("file changed while opening: {relative}")));
                     }

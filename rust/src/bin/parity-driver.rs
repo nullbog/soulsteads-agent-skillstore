@@ -71,6 +71,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .lock()
                 .write_all(&registry.package(name, version)?)?;
         }
+        #[cfg(target_os = "linux")]
+        [cmd, registry, input, version, actor] if cmd == "prepare-submit-fixture" => {
+            let archive = read_archive(Path::new(input))?;
+            println!(
+                "{}",
+                skillstore_port::submission::prepare(registry, &archive, version, actor)?
+            );
+        }
         [cmd, name, version, event_id, dev, ino, metadata] if cmd == "make-submit-intent" => {
             use skillstore_port::submit_intent::SubmissionIntent;
             let metadata = read_archive(Path::new(metadata))?;

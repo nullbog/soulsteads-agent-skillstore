@@ -11,6 +11,8 @@ pub mod package;
 pub mod package_stage;
 pub mod package_tree;
 pub mod registry;
+#[cfg(target_os = "linux")]
+pub mod submission;
 pub mod submit_intent;
 pub mod validation;
 pub mod version;

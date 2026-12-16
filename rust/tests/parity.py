@@ -2,6 +2,7 @@
 """Use the Python implementation as an oracle for the first Rust port slice."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -108,6 +109,63 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
         registry.withdraw("demo", "1.0.0", make_actor("reviewer"), "Withdrawn fixture")
         assert_same_release()
+
+
+def rust_prepared_python_recovery(driver: Path) -> None:
+    files = {
+        "SKILL.md": (b"---\nname: demo\ndescription: Handoff fixture\n---\nBody\n", False),
+        "scripts/run.sh": (b"#!/bin/sh\necho fixture\n", True),
+    }
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-python-handoff-") as temp:
+        base = Path(temp)
+        root = base / "registry"
+        registry = LocalStore.init(root, ["reviewer"])
+        archive = base / "archive.tar.gz"
+        archive.write_bytes(package.pack(files))
+        invalid = base / "invalid.tar.gz"
+        invalid.write_bytes(package.pack({"README": (b"No SKILL.md", False)}))
+
+        def refuse(source, version, boundary):
+            failed = subprocess.run(
+                [str(driver), "prepare-submit-fixture", str(root), str(source), version, "Zoë"],
+                text=True, capture_output=True, timeout=30,
+            )
+            assert failed.returncode != 0 and not failed.stdout and boundary in failed.stderr
+
+        refuse(invalid, "1.0.0", "missing SKILL.md")
+        assert not list(root.glob(".submit-*"))
+        with (root / ".lock").open("r+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            refuse(archive, "1.0.0", "registry write lock")
+        assert not list(root.glob(".submit-*"))
+
+        prepared = json.loads(call(driver, "prepare-submit-fixture", str(root), str(archive), "1.0.0", "Zoë"))
+        metadata = (root / ".transaction.json").read_bytes()
+        journal = json.loads(metadata)
+        stage = root / journal["stage"]
+        assert len(list(root.glob(".submit-*"))) == 1
+        assert stat.S_IMODE((stage / "release.json").stat().st_mode) == 0o600
+        assert stat.S_IMODE((root / ".transaction.json").stat().st_mode) == 0o600
+        assert not (root / "skills/demo").exists()
+        assert (root / "audit.jsonl").read_text().count("\n") == 1
+        refuse(archive, "1.0.1", "registry transaction pending")
+        assert (root / ".transaction.json").read_bytes() == metadata
+        assert len(list(root.glob(".submit-*"))) == 1
+
+        recovered = LocalStore(root)
+        assert recovered.release("demo", "1.0.0") == prepared
+        assert not stage.exists() and not (root / ".transaction.json").exists()
+        audit = recovered.audit(limit=0)
+        receipts = [entry for entry in audit if entry["event_id"] == journal["event_id"]]
+        assert len(receipts) == 1 and receipts[0]["action"] == "version.submitted"
+        assert receipts[0]["actor"] == "Zoë" and receipts[0]["authenticated"] is False
+        assert LocalStore(root).audit(limit=0) == audit, "Python reopen must not append a second receipt"
+        refuse(archive, "1.0.0", "versions are immutable")
+        recovered.review("demo", "1.0.0", "approve", make_actor("reviewer"), "Fixture")
+        destination = base / "installed"
+        Installation(destination).install(recovered, "demo", "1.0.0")
+        assert package.read_tree(destination / "demo") == files
+        assert recovered.verify()["ok"]
 
 
 def package_stage_parity(driver: Path) -> None:
@@ -543,6 +601,8 @@ def main() -> None:
     audit_hash_parity(driver)
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
     if sys.platform.startswith("linux") and os.geteuid() != 0:
+        rust_prepared_python_recovery(driver)
+        print("PASS: Python replays, approves, and installs a real Rust-prepared submission")
         package_stage_parity(driver)
         print("PASS: Python reads the descriptor-staged Rust package with exact contents and modes")
         fresh_registry_parity(driver)

@@ -45,7 +45,7 @@ fn unreadable(error: std::io::Error) -> PackageError {
     PackageError(format!("unreadable package archive: {error}"))
 }
 
-fn path_check(path: &str) -> Result<(), PackageError> {
+pub(crate) fn path_check(path: &str) -> Result<(), PackageError> {
     if path.is_empty()
         || path.contains('\\')
         || path.chars().any(|c| c < ' ')

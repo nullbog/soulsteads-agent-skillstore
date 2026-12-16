@@ -1,7 +1,13 @@
 //! Internal test driver; not a replacement for the public Skillstore CLI.
 use serde_json::{json, Value};
 use skillstore_port::{audit, package, version::Version};
-use std::{env, error::Error, fs::File, io::Read, path::Path};
+use std::{
+    env,
+    error::Error,
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+};
 
 const MAX_ARCHIVE_BYTES: u64 = 24 * 1024 * 1024;
 
@@ -26,6 +32,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                 skillstore_port::init::init(path, reviewers, actor, actor_kind)?
             );
         }
+        [cmd, tree] if cmd == "inspect-tree" => {
+            let tree = skillstore_port::package_tree::read_tree(tree)?;
+            println!(
+                "{}",
+                json!({"manifest": package::manifest(&tree), "tree_digest": package::tree_digest(&tree)})
+            );
+        }
+        [cmd, path, name, version] if cmd == "read-package" => {
+            let registry = skillstore_port::registry::Registry::open(path)?;
+            std::io::stdout()
+                .lock()
+                .write_all(&registry.package(name, version)?)?;
+        }
         [cmd, path, name] if cmd == "latest-reviewed" => {
             let registry = skillstore_port::registry::Registry::open(path)?;
             println!("{}", registry.latest_reviewed(name)?);
@@ -46,7 +65,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         [cmd, input, output] if cmd == "repack" => {
             let tree = package::unpack(&read_archive(Path::new(input))?)?;
-            use std::io::Write;
             let mut handle = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from skillstore import package
-from skillstore.errors import UsageError
+from skillstore.errors import IntegrityError, UsageError, ValidationFailed
 from skillstore.install import Installation
 from skillstore.store import LocalStore, _entry_hash, make_actor
 
@@ -106,6 +106,85 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
         registry.withdraw("demo", "1.0.0", make_actor("reviewer"), "Withdrawn fixture")
         assert_same_release()
+
+
+def directory_and_download_parity(driver: Path) -> None:
+    files = {
+        "SKILL.md": (b"---\nname: demo\ndescription: Directory fixture\n---\nDemo\n", False),
+        "scripts/run.sh": (b"#!/bin/sh\nprintf 'hello\\n'\n", True),
+        "notes/café.txt": ("Fixture.\n".encode(), False),
+        "assets/empty": (b"", False),
+        "/".join(["component" * 9] * 52 + ["deep.txt"]): (b"Deep tree.\n", False),
+    }
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-tree-") as temp:
+        base = Path(temp)
+        source = base / "tree"
+        package.write_tree(files, source)
+        cache = source / "notes" / "__pycache__"
+        cache.mkdir()
+        (cache / "irrelevant").write_bytes(b"excluded cache")
+        (source / "notes" / "ignored.pyc").write_bytes(b"excluded bytecode")
+        expected = package.read_tree(source)
+        assert expected == files
+        parsed = json.loads(call(driver, "inspect-tree", str(source)))
+        assert parsed == {"manifest": package.manifest(expected), "tree_digest": package.tree_digest(expected)}
+
+        def refuses_tree(path, label):
+            failed = subprocess.run(
+                [str(driver), "inspect-tree", str(path)], capture_output=True, timeout=30,
+            )
+            assert failed.returncode != 0 and not failed.stdout and label in failed.stderr
+            try:
+                package.read_tree(path)
+            except ValidationFailed:
+                pass
+            else:
+                raise AssertionError("Python unexpectedly accepted the unsupported entry")
+
+        unsafe = base / "unsafe"
+        unsafe.mkdir()
+        (unsafe / "outside.pyc").symlink_to(source / "SKILL.md")
+        refuses_tree(unsafe, b"symlink")
+        (unsafe / "outside.pyc").unlink()
+        os.mkfifo(unsafe / "pipe")
+        refuses_tree(unsafe, b"special file")
+        (unsafe / "pipe").unlink()
+        with (unsafe / "oversized").open("wb") as oversized:
+            oversized.truncate(package.MAX_FILE_BYTES + 1)
+        refuses_tree(unsafe, b"file too large")
+        (unsafe / "oversized").unlink()
+        for index in range(package.MAX_FILES + 1):
+            (unsafe / f"file-{index:03d}").touch()
+        refuses_tree(unsafe, b"file count or total size")
+        root_link = base / "linked-root"
+        root_link.symlink_to(source, target_is_directory=True)
+        failed = subprocess.run([str(driver), "inspect-tree", str(root_link)], capture_output=True, timeout=30)
+        assert failed.returncode != 0 and not failed.stdout
+
+        root = base / "registry"
+        registry = LocalStore.init(root, ["reviewer"])
+        registry.submit(package.pack(files), "1.0.0", make_actor("author"), {
+            "uri": "https://example.org/skills.git", "revision": "synthetic-fixture",
+        })
+        registry.review("demo", "1.0.0", "approve", make_actor("reviewer"), "Fixture")
+        args = [str(driver), "read-package", str(root), "demo", "1.0.0"]
+        archive = subprocess.run(args, capture_output=True, check=True, timeout=30).stdout
+        assert package.unpack(archive) == package.unpack(registry.package("demo", "1.0.0")) == files
+
+        stored = root / "skills" / "demo" / "versions" / "1.0.0" / "package" / "SKILL.md"
+        saved = stored.read_bytes()
+        stored.write_bytes(saved + b"Changed.\n")
+        failed = subprocess.run(args, capture_output=True, timeout=30)
+        assert failed.returncode != 0 and not failed.stdout and b"digest mismatch" in failed.stderr
+        try:
+            registry.package("demo", "1.0.0")
+        except IntegrityError:
+            pass
+        else:
+            raise AssertionError("Python unexpectedly accepted altered bytes")
+        assert stored.read_bytes() == saved + b"Changed.\n", "Rust must not repair or overwrite state"
+        stored.write_bytes(saved)
+        assert registry.verify()["ok"]
 
 
 def latest_registry_parity(driver: Path) -> None:
@@ -253,6 +332,8 @@ def main() -> None:
     if sys.platform.startswith("linux") and os.geteuid() != 0:
         fresh_registry_parity(driver)
         print("PASS: Python verifies, reviews, and installs from a Rust-initialized registry")
+    directory_and_download_parity(driver)
+    print("PASS: Rust reads Python skill trees and only exports digest-verified registry archives")
     latest_registry_parity(driver)
     print("PASS: Rust and Python choose the same latest reviewed release")
     registry_read_parity(driver)

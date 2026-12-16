@@ -1,6 +1,6 @@
 //! Read-only release inspection for a Python-created local registry.
 //!
-//! This is not a registry implementation or a recovery engine. It opens an
+//! This is not yet a complete registry implementation or a recovery engine. It opens an
 //! existing registry under a shared lock, refuses pending transactions, and
 //! never creates paths. Registry descendants are opened relative to directory
 //! descriptors without following symlinks. The caller chooses the root path
@@ -23,6 +23,8 @@ pub enum RegistryError {
     Busy,
     PendingTransaction,
     NoReviewedRelease,
+    Package(crate::package::PackageError),
+    Tree(crate::package_tree::TreeError),
     NotFound(&'static str),
     InvalidRecord(&'static str),
     Io(&'static str, std::io::Error),
@@ -39,6 +41,8 @@ impl fmt::Display for RegistryError {
             Self::PendingTransaction => {
                 f.write_str("registry transaction pending; use the Python registry to recover it")
             }
+            Self::Package(error) => fmt::Display::fmt(error, f),
+            Self::Tree(error) => fmt::Display::fmt(error, f),
             Self::NoReviewedRelease => f.write_str("skill has no reviewed release"),
             Self::NotFound(path) => write!(f, "registry entry not found: {path}"),
             Self::InvalidRecord(path) => write!(f, "invalid registry record: {path}"),
@@ -51,6 +55,8 @@ impl Error for RegistryError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(_, error) => Some(error),
+            Self::Package(error) => Some(error),
+            Self::Tree(error) => Some(error),
             _ => None,
         }
     }
@@ -124,6 +130,34 @@ fn valid_version(version: &str) -> bool {
     crate::version::Version::parse(version).is_ok()
 }
 
+fn validate_release_path(name: &str, version: &str) -> Result<(), RegistryError> {
+    if !valid_name(name) {
+        return Err(RegistryError::InvalidName);
+    }
+    if !valid_version(version) {
+        return Err(RegistryError::InvalidVersion);
+    }
+    Ok(())
+}
+
+fn open_release(
+    root: &OwnedFd,
+    name: &str,
+    version: &str,
+) -> Result<(OwnedFd, Value), RegistryError> {
+    let skills = directory_at(root, "skills", "skills")?;
+    let skill = directory_at(&skills, name, "skill")?;
+    let versions = directory_at(&skill, "versions", "versions")?;
+    let release = directory_at(&versions, version, "version")?;
+    let record = object_at(&release, "release.json")?;
+    if record.get("name").and_then(Value::as_str) != Some(name)
+        || record.get("version").and_then(Value::as_str) != Some(version)
+    {
+        return Err(RegistryError::InvalidRecord("release.json"));
+    }
+    Ok((release, record))
+}
+
 #[derive(Debug)]
 pub struct Registry {
     root: OwnedFd,
@@ -153,24 +187,25 @@ impl Registry {
     /// `skills/<name>/versions/<version>/release.json`. No scan, index, or
     /// fallback to a version stored in a disagreeing directory.
     pub fn release(&self, name: &str, version: &str) -> Result<Value, RegistryError> {
-        if !valid_name(name) {
-            return Err(RegistryError::InvalidName);
-        }
-        if !valid_version(version) {
-            return Err(RegistryError::InvalidVersion);
-        }
+        validate_release_path(name, version)?;
+        self.with_read_lock(|root| Ok(open_release(root, name, version)?.1))
+    }
+
+    /// Read an exact package and verify its recorded digest under one shared
+    /// lock. This creates no paths and never recovers a pending transaction.
+    pub fn package(&self, name: &str, version: &str) -> Result<Vec<u8>, RegistryError> {
+        validate_release_path(name, version)?;
         self.with_read_lock(|root| {
-            let skills = directory_at(root, "skills", "skills")?;
-            let skill = directory_at(&skills, name, "skill")?;
-            let versions = directory_at(&skill, "versions", "versions")?;
-            let release = directory_at(&versions, version, "version")?;
-            let record = object_at(&release, "release.json")?;
-            if record.get("name").and_then(Value::as_str) != Some(name)
-                || record.get("version").and_then(Value::as_str) != Some(version)
-            {
-                return Err(RegistryError::InvalidRecord("release.json"));
-            }
-            Ok(record)
+            let (release, record) = open_release(root, name, version)?;
+            let expected = record
+                .get("digest")
+                .and_then(Value::as_str)
+                .ok_or(RegistryError::InvalidRecord("release.json"))?;
+            let dir = directory_at(&release, "package", "package")?;
+            let files = crate::package_tree::read_tree_at(dir).map_err(RegistryError::Tree)?;
+            crate::package::verify_digest(&files, expected, &format!("{name}@{version}"))
+                .map_err(RegistryError::Package)?;
+            crate::package::pack(&files).map_err(RegistryError::Package)
         })
     }
 

@@ -5,5 +5,6 @@ pub mod audit;
 #[cfg(target_os = "linux")]
 pub mod init;
 pub mod package;
+pub mod package_tree;
 pub mod registry;
 pub mod version;

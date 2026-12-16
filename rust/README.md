@@ -23,7 +23,8 @@ paths with bounded traversal.
 On Linux, Rust can also initialize a new registry that Python then verifies and uses for submission,
 review, and installation. Tree identity is based on
 sorted paths, modes and hashes, not the gzip compressor's bytes. The parity
-driver is internal and does not replace the Skillstore CLI.
+driver is internal. The separate `skillstore-rust` binary lets you try the tested
+local commands without replacing or installing the supported Python CLI.
 
 | Area | Required before switching |
 | --- | --- |
@@ -51,13 +52,29 @@ copies for cross-implementation tests.
 Before removing Python, prove that the complete workflows work on supported
 platforms and verify a clean rollback using data the Rust build wrote.
 
+## Try the local candidate
+
+Use a disposable Linux directory. The candidate is not a drop-in replacement:
+the supported Python command names stay unchanged.
+
+```bash
+cargo run --locked --bin skillstore-rust -- --help
+```
+
+The local candidate supports registry initialization, package validation,
+catalog search, release inspection and diffs, submit/review/withdraw,
+audit and integrity checks, proposal reads, target planning, and external-state
+install/preview/status/session/uninstall/rollback. Proposal policy helpers do
+not yet persist Rust-created proposals. HTTP, MCP, remote credentials, tracked
+libraries, backup/restore and release/service qualification remain open.
+
 ## Run the current checks
 
 From this directory, with Rust and Cargo installed:
 
 ```bash
 cargo test --locked
-cargo build --locked --bin parity-driver
+cargo build --locked --bins
 python3 tests/parity.py
 ```
 

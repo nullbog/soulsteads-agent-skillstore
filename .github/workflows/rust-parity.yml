@@ -33,5 +33,5 @@ jobs:
         working-directory: rust
         run: |
           cargo test --locked
-          cargo build --locked --bin parity-driver
+          cargo build --locked --bins
           python -B tests/parity.py

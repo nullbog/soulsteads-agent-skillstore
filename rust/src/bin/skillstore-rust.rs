@@ -1,0 +1,513 @@
+//! Native candidate CLI. Python keeps the released command names until all
+//! command families meet the parity gate.
+
+use serde_json::{json, Value};
+use skillstore_port::{
+    package, package_tree,
+    registry::{Registry, RegistryError},
+    validation,
+};
+use std::{collections::BTreeMap, env, process::ExitCode};
+
+const HELP: &str = "Skillstore Rust candidate (local catalog and managed targets)
+Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service] COMMAND
+Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, proposals, proposal-diff
+Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
+The released Python CLI still provides remote, proposal, tracking, service, and MCP commands.";
+
+#[derive(Debug)]
+struct Failure {
+    code: &'static str,
+    status: u8,
+    message: String,
+    report: Option<Value>,
+}
+impl Failure {
+    fn new(code: &'static str, status: u8, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            status,
+            message: message.into(),
+            report: None,
+        }
+    }
+    fn usage(message: impl Into<String>) -> Self {
+        Self::new("usage_error", 64, message)
+    }
+    fn io(error: impl std::fmt::Display) -> Self {
+        Self::new("io_or_data_error", 1, error.to_string())
+    }
+    fn validation(message: impl Into<String>, report: Value, is_usage: bool) -> Self {
+        let mut set = if is_usage {
+            Self::usage(message)
+        } else {
+            Self::new("validation_failed", 2, message)
+        };
+        set.report = Some(report);
+        set
+    }
+    fn payload(&self) -> Value {
+        let mut value = json!({"ok": false, "error": self.code, "message": self.message});
+        if let Some(report) = &self.report {
+            value["report"] = report.clone();
+        }
+        value
+    }
+}
+type Result<T> = std::result::Result<T, Failure>;
+
+impl From<RegistryError> for Failure {
+    fn from(err: RegistryError) -> Self {
+        match err {
+            RegistryError::InvalidName | RegistryError::InvalidVersion => {
+                Self::usage(err.to_string())
+            }
+            RegistryError::NotFound(_) => Self::new("not_found", 7, err.to_string()),
+            RegistryError::Busy | RegistryError::PendingTransaction => {
+                Self::new("conflict", 3, err.to_string())
+            }
+            RegistryError::NoReviewedRelease => Self::new("not_reviewed", 5, err.to_string()),
+            RegistryError::Package(_) => Self::new("integrity_error", 4, err.to_string()),
+            _ => Self::io(err),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<skillstore_port::submission::PrepareError> for Failure {
+    fn from(err: skillstore_port::submission::PrepareError) -> Self {
+        use skillstore_port::{review_policy::ReviewError as R, submission::PrepareError as P};
+        let msg = err.to_string();
+        match err {
+            P::BadPackage(_) => Self::new("validation_failed", 2, msg),
+            P::InvalidPackage(report) => Self::validation(msg, json!(report), false),
+            P::Review(cause) => match *cause {
+                R::Usage(_) => Self::usage(msg),
+                R::Conflict(_) => Self::new("conflict", 3, msg),
+                R::Permission(_) => Self::new("permission_denied", 6, msg),
+                R::Integrity(_) => Self::new("integrity_error", 4, msg),
+                R::Validation(report) => Self::validation(msg, json!(report), false),
+                _ => Self::io(msg),
+            },
+            P::Refused(reason)
+                if reason.starts_with("invalid") || reason.ends_with("admission limits") =>
+            {
+                Self::usage(msg)
+            }
+            P::Refused(_) => Self::new("conflict", 3, msg),
+            P::Intent(_) | P::Audit(_) | P::Metadata(_) => Self::new("integrity_error", 4, msg),
+            _ => Self::io(msg),
+        }
+    }
+}
+#[cfg(target_os = "linux")]
+impl From<skillstore_port::managed_install::ManagedError> for Failure {
+    fn from(err: skillstore_port::managed_install::ManagedError) -> Self {
+        use skillstore_port::managed_install::ManagedError as M;
+        let msg = err.to_string();
+        match err {
+            M::Registry(inner) => inner.into(),
+            M::Package(_) => Self::new("integrity_error", 4, msg),
+            M::Message(_) if msg == "invalid skill name" => Self::usage(msg),
+            M::Message(_)
+                if msg.starts_with("installation requires")
+                    || msg.starts_with("release changed") =>
+            {
+                Self::new("not_reviewed", 5, msg)
+            }
+            M::Message(_)
+                if matches!(
+                    msg.as_str(),
+                    "session is not registered"
+                        | "skill is not installed"
+                        | "skill has no local installation history"
+                        | "version is not in local recovery history"
+                ) =>
+            {
+                Self::new("not_found", 7, msg)
+            }
+            M::Message(_) | M::Layout(_) => Self::new("conflict", 3, msg),
+            _ => Self::io(msg),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Options {
+    values: BTreeMap<String, Vec<String>>,
+    positionals: Vec<String>,
+}
+impl Options {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.values
+            .get(name)
+            .and_then(|values| values.last())
+            .map(String::as_str)
+    }
+    fn require(&self, name: &str) -> Result<&str> {
+        self.get(name)
+            .ok_or_else(|| Failure::usage(format!("--{name} is required")))
+    }
+    fn parse(args: &[String], valued: &[&str], toggles: &[&str]) -> Result<Self> {
+        let mut result = Self::default();
+        let mut idx = 0;
+        let mut positional_only = false;
+        while idx < args.len() {
+            let raw = &args[idx];
+            idx += 1;
+            if raw == "--" && !positional_only {
+                positional_only = true;
+                continue;
+            }
+            if !positional_only {
+                if let Some(option) = raw.strip_prefix("--") {
+                    let (key, inline) = option
+                        .split_once('=')
+                        .map_or((option, None), |(key, value)| (key, Some(value)));
+                    let value = if valued.contains(&key) {
+                        if let Some(value) = inline {
+                            value.to_owned()
+                        } else {
+                            let v = args
+                                .get(idx)
+                                .filter(|arg| !arg.starts_with("--"))
+                                .ok_or_else(|| {
+                                    Failure::usage(format!("--{key} requires a value"))
+                                })?;
+                            idx += 1;
+                            v.to_owned()
+                        }
+                    } else if toggles.contains(&key) && inline.is_none() {
+                        "true".into()
+                    } else {
+                        return Err(Failure::usage(format!("unrecognized option --{key}")));
+                    };
+                    result.values.entry(key.into()).or_default().push(value);
+                    continue;
+                }
+            }
+            result.positionals.push(raw.clone());
+        }
+        Ok(result)
+    }
+    fn arity(&self, minimum: usize, maximum: usize) -> Result<()> {
+        if (minimum..=maximum).contains(&self.positionals.len()) {
+            Ok(())
+        } else {
+            Err(Failure::usage("incorrect number of positional arguments"))
+        }
+    }
+}
+struct Global {
+    store: Option<String>,
+    actor: String,
+    kind: String,
+}
+impl Global {
+    fn store(&self) -> Result<&str> {
+        let path = self
+            .store
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                Failure::usage("no store given: pass --store PATH|URL or set SKILLSTORE_STORE")
+            })?;
+        if path.starts_with("http://") || path.starts_with("https://") {
+            return Err(Failure::usage(
+                "remote stores still require the released Python CLI",
+            ));
+        }
+        Ok(path)
+    }
+    fn registry(&self) -> Result<Registry> {
+        Ok(Registry::open(self.store()?)?)
+    }
+}
+
+fn parse_global(args: &[String]) -> Result<(Global, &str, &[String])> {
+    let mut idx = 0;
+    let mut values = Vec::new();
+    while let Some(token) = args.get(idx).filter(|a| a.starts_with("--")) {
+        values.push(token.clone());
+        idx += 1;
+        if !token.contains('=') {
+            values.push(
+                args.get(idx)
+                    .ok_or_else(|| Failure::usage("global option requires a value"))?
+                    .clone(),
+            );
+            idx += 1;
+        }
+    }
+    let opts = Options::parse(&values, &["store", "actor", "kind"], &[])?;
+    let cmd = args
+        .get(idx)
+        .ok_or_else(|| Failure::usage("a command is required"))?;
+    let kind = opts.get("kind").unwrap_or("human").to_owned();
+    if !matches!(kind.as_str(), "human" | "agent" | "service") {
+        return Err(Failure::usage("invalid actor kind"));
+    }
+    let actor = opts
+        .get("actor")
+        .map(str::to_owned)
+        .or_else(|| env::var("SKILLSTORE_ACTOR").ok())
+        .filter(|s| !s.is_empty())
+        .or_else(|| env::var("USER").ok().filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "unknown".into());
+    Ok((
+        Global {
+            store: opts
+                .get("store")
+                .map(str::to_owned)
+                .or_else(|| env::var("SKILLSTORE_STORE").ok()),
+            actor,
+            kind,
+        },
+        cmd,
+        &args[idx + 1..],
+    ))
+}
+
+fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
+    match cmd {
+        "target" => {
+            let opts = Options::parse(args, &["harness", "scope", "root"], &[])?;
+            opts.arity(0, 0)?;
+            let plan = skillstore_port::targets::plan_target(
+                opts.require("harness")?,
+                opts.require("scope")?,
+                opts.require("root")?,
+            )
+            .map_err(|e| Failure::usage(e.to_string()))?;
+            Ok(json!(plan))
+        }
+        "validate" => {
+            let opts = Options::parse(args, &[], &[])?;
+            opts.arity(1, 1)?;
+            let tree = package_tree::read_tree(&opts.positionals[0]).map_err(Failure::io)?;
+            let report =
+                validation::validate(tree.iter().map(|(path, file)| (path.as_str(), file)), None);
+            if !report.ok {
+                return Err(Failure::validation(
+                    "package validation failed",
+                    json!(report),
+                    true,
+                ));
+            }
+            Ok(json!(report))
+        }
+        "search" => {
+            let opts = Options::parse(args, &[], &[])?;
+            opts.arity(0, 1)?;
+            Ok(json!(global.registry()?.list_skills(
+                opts.positionals.first().map(String::as_str),
+                false
+            )?))
+        }
+        "inspect" => {
+            let opts = Options::parse(args, &["version"], &[])?;
+            opts.arity(1, 1)?;
+            let registry = global.registry()?;
+            if let Some(version) = opts.get("version") {
+                Ok(registry.release(&opts.positionals[0], version)?)
+            } else {
+                Ok(registry.skill_info(&opts.positionals[0])?)
+            }
+        }
+        "diff" => {
+            let opts = Options::parse(args, &[], &[])?;
+            opts.arity(3, 3)?;
+            let p = &opts.positionals;
+            let mut report = json!(global.registry()?.diff(&p[0], &p[1], &p[2])?);
+            report["name"] = json!(p[0]);
+            report["from"] = json!(p[1]);
+            report["to"] = json!(p[2]);
+            Ok(report)
+        }
+        "verify" => {
+            let opts = Options::parse(args, &[], &[])?;
+            opts.arity(0, 0)?;
+            let report = global.registry()?.verify()?;
+            if report["ok"] != true {
+                return Err(Failure::validation(
+                    "store integrity check failed",
+                    report,
+                    true,
+                ));
+            }
+            Ok(report)
+        }
+        "proposals" => {
+            let opts = Options::parse(args, &["name"], &[])?;
+            opts.arity(0, 0)?;
+            Ok(json!(global.registry()?.proposals(opts.get("name"))?))
+        }
+        "proposal-diff" => {
+            let opts = Options::parse(args, &[], &[])?;
+            opts.arity(1, 1)?;
+            Ok(global.registry()?.proposal_diff(&opts.positionals[0])?)
+        }
+        "audit" => {
+            let opts = Options::parse(args, &[], &[])?;
+            opts.arity(0, 0)?;
+            Ok(json!(global.registry()?.audit(50)?))
+        }
+        "init" | "submit" | "review" | "withdraw" | "install" | "preview" | "rollback"
+        | "status" | "uninstall" | "session-begin" | "session-end" => {
+            #[cfg(target_os = "linux")]
+            return linux_command(global, cmd, args);
+            #[cfg(not(target_os = "linux"))]
+            Err(Failure::usage(
+                "this candidate command currently requires Linux",
+            ))
+        }
+        _ => Err(Failure::usage(format!(
+            "{cmd} is not available in the Rust candidate yet; use the released Python CLI"
+        ))),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
+    use skillstore_port::{init, managed_install, submission};
+    let (valued, toggles, n): (&[&str], &[&str], usize) = match cmd {
+        "init" => (&["reviewer"], &[], 1),
+        "submit" => (&["source", "revision", "changelog"], &[], 2),
+        "review" => (&["note"], &[], 3),
+        "withdraw" => (&["reason"], &[], 2),
+        "install" => (&["target", "version", "harness", "scope", "root"], &[], 1),
+        "preview" => (
+            &["target", "version", "harness", "scope", "root"],
+            &["no-recover"],
+            1,
+        ),
+        "status" => (&["target", "harness", "scope", "root"], &["no-recover"], 0),
+        "rollback" => (&["target", "harness", "scope", "root"], &[], 2),
+        "uninstall" | "session-begin" | "session-end" => {
+            (&["target", "harness", "scope", "root"], &[], 1)
+        }
+        _ => return Err(Failure::usage("unsupported command")),
+    };
+    let opts = Options::parse(args, valued, toggles)?;
+    opts.arity(n, n)?;
+    let p = &opts.positionals;
+    let target = || -> Result<String> {
+        match (opts.get("target"), opts.get("harness")) {
+            (Some(path), None) if opts.get("scope").is_none() && opts.get("root").is_none() => {
+                Ok(path.into())
+            }
+            (None, Some(harness)) => {
+                let plan = skillstore_port::targets::plan_target(
+                    harness,
+                    opts.require("scope")?,
+                    opts.require("root")?,
+                )
+                .map_err(|e| Failure::usage(e.to_string()))?;
+                if !plan.managed_install {
+                    return Err(Failure::usage("this named target is advisory only"));
+                }
+                Ok(plan.target)
+            }
+            _ => Err(Failure::usage("pass exactly one of --target or --harness")),
+        }
+    };
+    match cmd {
+        "init" => {
+            let reviewers = opts
+                .values
+                .get("reviewer")
+                .ok_or_else(|| Failure::usage("--reviewer is required"))?;
+            let mut config = init::init(&p[0], reviewers, &global.actor, &global.kind).map_err(
+                |err| match err {
+                    init::InitError::AlreadyExists | init::InitError::UnsafeParent => {
+                        Failure::new("conflict", 3, err.to_string())
+                    }
+                    _ => Failure::io(err),
+                },
+            )?;
+            config["location"] = json!(std::fs::canonicalize(&p[0]).map_err(Failure::io)?);
+            config["skills"] = json!(0);
+            config["server_version"] = json!(env!("CARGO_PKG_VERSION"));
+            Ok(config)
+        }
+        "submit" => {
+            let root = global.store()?;
+            let source = json!({"type": "source", "uri": opts.require("source")?, "revision": opts.require("revision")?});
+            let tree = package_tree::read_tree(&p[0]).map_err(Failure::io)?;
+            let archive = package::pack(&tree).map_err(Failure::io)?;
+            Ok(submission::submit_local(
+                root,
+                &archive,
+                &p[1],
+                &global.actor,
+                &global.kind,
+                source,
+                opts.get("changelog").unwrap_or(""),
+            )?)
+        }
+        "review" => Ok(submission::decide(
+            global.store()?,
+            &p[0],
+            &p[1],
+            &global.actor,
+            &global.kind,
+            &p[2],
+            opts.require("note")?,
+        )?),
+        "withdraw" => Ok(submission::decide(
+            global.store()?,
+            &p[0],
+            &p[1],
+            &global.actor,
+            &global.kind,
+            "withdraw",
+            opts.require("reason")?,
+        )?),
+        "install" => Ok(managed_install::install(
+            target()?,
+            global.store()?,
+            &p[0],
+            opts.get("version"),
+        )?),
+        "preview" => Ok(managed_install::preview(
+            target()?,
+            global.store()?,
+            &p[0],
+            opts.get("version"),
+            opts.get("no-recover").is_none(),
+        )?),
+        "status" => Ok(managed_install::status(
+            target()?,
+            opts.get("no-recover").is_none(),
+        )?),
+        "rollback" => Ok(managed_install::rollback(target()?, &p[0], &p[1])?),
+        "uninstall" => Ok(managed_install::uninstall(target()?, &p[0])?),
+        "session-begin" => Ok(managed_install::session_begin(target()?, &p[0])?),
+        "session-end" => Ok(managed_install::session_end(target()?, &p[0])?),
+        _ => Err(Failure::usage("unsupported command")),
+    }
+}
+fn main() -> ExitCode {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    if args.as_slice() == ["--version"] {
+        println!("skillstore-rust {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    match parse_global(&args).and_then(|(global, cmd, args)| command(&global, cmd, args)) {
+        Ok(result) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).expect("an owned JSON value serializes")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{}", error.payload());
+            ExitCode::from(error.status)
+        }
+    }
+}

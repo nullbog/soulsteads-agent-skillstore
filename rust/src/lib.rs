@@ -19,11 +19,13 @@ pub mod package;
 #[cfg(target_os = "linux")]
 pub mod package_stage;
 pub mod package_tree;
+pub mod proposal_policy;
 pub mod recorded_version;
 pub mod registry;
 pub mod review_policy;
 #[cfg(target_os = "linux")]
 pub mod submission;
 pub mod submit_intent;
+pub mod targets;
 pub mod validation;
 pub mod version;

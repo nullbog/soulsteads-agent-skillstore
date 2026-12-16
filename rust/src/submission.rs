@@ -195,8 +195,33 @@ pub fn prepare(
     version: &str,
     actor: &str,
 ) -> Result<Value, PrepareError> {
+    prepare_inner(
+        root_path,
+        archive,
+        version,
+        actor,
+        "human",
+        json!({"type": "unspecified"}),
+        "",
+    )
+}
+
+fn prepare_inner(
+    root_path: impl AsRef<Path>,
+    archive: &[u8],
+    version: &str,
+    actor: &str,
+    actor_kind: &str,
+    source: Value,
+    changelog: &str,
+) -> Result<Value, PrepareError> {
     Version::parse(version).map_err(|_| PrepareError::Refused("invalid new release version"))?;
-    if version.len() > 255 || actor.is_empty() || actor.len() > 1024 {
+    if version.len() > 255
+        || actor.is_empty()
+        || actor.len() > 1024
+        || !matches!(actor_kind, "human" | "agent" | "service")
+        || !source.is_object()
+    {
         return Err(PrepareError::Refused(
             "actor or release version exceeds the admission limits",
         ));
@@ -253,11 +278,11 @@ pub fn prepare(
     let release = json!({
         "name": name, "version": version, "status": "pending",
         "description": validation["description"], "digest": tree_digest(&files),
-        "files": manifest(&files), "changelog": "",
+        "files": manifest(&files), "changelog": changelog,
         "provenance": {
             "store_id": store_id,
-            "submitted_by": {"actor": actor, "kind": "human", "authenticated": false},
-            "submitted_at": time, "source": {"type": "unspecified"}, "origin": {"type": "submission"},
+            "submitted_by": {"actor": actor, "kind": actor_kind, "authenticated": false},
+            "submitted_at": time, "source": source, "origin": {"type": "submission"},
         },
         "validation": validation, "review": null, "withdrawal": null,
     });
@@ -879,4 +904,41 @@ pub fn decide(
         .map_err(phase("admit the decision journal without replacement"))?;
     fs::fsync(&root).map_err(|e| PrepareError::PublishedButNotSynced(e.into()))?;
     apply_decision_journal(&root, &raw)
+}
+
+/// Submit a local, unauthenticated candidate, completing the compatible
+/// closed journal. If a cooperating process replays it first, return the
+/// exact release from the registry rather than replaying a second submission.
+pub fn submit_local(
+    root: impl AsRef<Path>,
+    archive: &[u8],
+    version: &str,
+    actor: &str,
+    actor_kind: &str,
+    source: Value,
+    changelog: &str,
+) -> Result<Value, PrepareError> {
+    let root = root.as_ref();
+    let planned = prepare_inner(root, archive, version, actor, actor_kind, source, changelog)?;
+    let name = planned["name"]
+        .as_str()
+        .ok_or(PrepareError::Refused("planned release is missing its name"))?;
+    if let Some(release) = recover(root)? {
+        if release["name"] == name && release["version"] == version {
+            return Ok(release);
+        }
+    }
+    let record = crate::registry::Registry::open(root)
+        .and_then(|registry| registry.release(name, version))
+        .map_err(|_| {
+            PrepareError::Refused(
+                "submit outcome could not be confirmed; inspect this version before retrying",
+            )
+        })?;
+    if record["digest"] != planned["digest"] || record["provenance"] != planned["provenance"] {
+        return Err(PrepareError::Refused(
+            "published release differs from the staged submission",
+        ));
+    }
+    Ok(record)
 }

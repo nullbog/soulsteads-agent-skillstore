@@ -112,6 +112,70 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
 
 
+def candidate_cli_workflow(driver: Path) -> None:
+    cli = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-cli-") as temp:
+        base = Path(temp)
+        root = base / "registry"
+        def cmd(*args):
+            result = subprocess.run(
+                [str(cli), "--store", str(root), *args], text=True,
+                capture_output=True, check=True, timeout=30,
+            )
+            return json.loads(result.stdout)
+        result = cmd("--actor", "Scott", "init", str(root), "--reviewer", "reviewer")
+        assert result["policy"]["reviewers"] == ["reviewer"] and result["skills"] == 0
+        sources = []
+        for version in ("1.0.0", "2.0.0"):
+            source = base / version
+            files = {"SKILL.md": (f"---\nname: demo\ndescription: CLI fixture\n---\nVersion {version}\n".encode(), False)}
+            package.write_tree(files, source)
+            sources.append(files)
+            assert cmd("validate", str(source)) == package.validate(files)
+            submitted = cmd("--actor", "author", "--kind", "agent", "submit", str(source), version,
+                            "--source", "https://example.org/demo", "--revision", version, "--changelog", f"Change {version}")
+            assert submitted["status"] == "pending"
+            assert submitted["provenance"]["submitted_by"] == {"actor": "author", "kind": "agent", "authenticated": False}
+            assert submitted["provenance"]["source"]["revision"] == version
+            assert submitted["changelog"] == f"Change {version}"
+            reviewed = cmd("--actor", "reviewer", "review", "demo", version, "approve", "--note", "Fixture")
+            assert reviewed["review"]["decision"] == "approve"
+        py = LocalStore(root)
+        assert cmd("search", "CLI") == py.list_skills("CLI")
+        assert cmd("inspect", "demo") == py.skill_info("demo")
+        assert cmd("inspect", "demo", "--version", "1.0.0") == py.release("demo", "1.0.0")
+        assert cmd("diff", "demo", "1.0.0", "2.0.0") == py.diff("demo", "1.0.0", "2.0.0")
+        assert cmd("audit") == py.audit()
+        assert cmd("verify") == py.verify()
+        proposal_files = {"SKILL.md": (b"---\nname: demo\ndescription: Proposal fixture\n---\nProposed\n", False)}
+        pending = py.propose(package.pack(proposal_files), "demo", make_actor("author"), "Fixture", "2.0.0")
+        assert cmd("proposals", "--name", "demo") == py.list_proposals(skill="demo")
+        assert cmd("proposal-diff", pending["id"]) == py.proposal_diff(pending["id"])
+        assert cmd("verify") == py.verify()
+        target = base / "target"
+        first = cmd("install", "--target", str(target), "demo", "--version", "1.0.0")
+        assert first["version"] == "1.0.0"
+        second = cmd("install", "--target", str(target), "demo")
+        assert second["version"] == "2.0.0"
+        assert cmd("status", "--target", str(target), "--no-recover") == Installation(target).status(recover=False)
+        assert cmd("rollback", "--target", str(target), "demo", "1.0.0")["version"] == "1.0.0"
+        assert package.read_tree(target / "demo") == sources[0]
+        assert cmd("uninstall", "--target", str(target), "demo")["version"] == "1.0.0"
+        assert not (target / "demo").exists()
+        assert cmd("verify") == py.verify()
+        own = root / "skills/demo/versions/1.0.0/package/SKILL.md"
+        original = own.read_bytes()
+        own.write_bytes(original + b"Tampered\n")
+        failed = subprocess.run([str(cli), "--store", str(root), "verify"], text=True, capture_output=True, timeout=30)
+        assert failed.returncode == 64 and not failed.stdout
+        error = json.loads(failed.stderr)
+        assert error["error"] == "usage_error" and error["report"] == py.verify()
+        own.write_bytes(original)
+        assert py.verify()["ok"]
+        from skillstore.targets import plan_target
+        assert cmd("target", "--harness", "codex", "--scope", "project", "--root", str(base)) == plan_target("codex", "project", str(base))
+
+
 def managed_install_parity(driver: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="skillstore-rust-managed-target-") as temp:
         base = Path(temp)
@@ -934,6 +998,9 @@ def main() -> None:
     audit_hash_parity(driver)
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
     if sys.platform.startswith("linux") and os.geteuid() != 0:
+        if driver.with_name("skillstore-rust").is_file():
+            candidate_cli_workflow(driver)
+            print("PASS: native candidate CLI lifecycle with Python verification")
         managed_install_parity(driver)
         print("PASS: Rust and Python share managed installs and can roll back each other’s updates offline")
         rust_review_workflow(driver)

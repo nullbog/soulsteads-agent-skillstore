@@ -11,7 +11,7 @@ use rustix::{
     fs::{self, AtFlags, FlockOperation, Mode, OFlags},
     io::Errno,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{error::Error, fmt, fs::File, io::Read, path::Path};
 
 const MAX_JSON_BYTES: u64 = 20 * 1024 * 1024;
@@ -210,6 +210,89 @@ fn release_records(skill: &OwnedFd, name: &str) -> Result<Vec<Value>, RegistryEr
     Ok(records)
 }
 
+fn audit_entries(root: &OwnedFd) -> Result<Vec<Value>, RegistryError> {
+    const MAX_AUDIT_BYTES: u64 = 64 * 1024 * 1024;
+    let file = match regular_at(root, "audit.jsonl") {
+        Ok(file) => file,
+        Err(RegistryError::NotFound(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut raw = Vec::new();
+    file.take(MAX_AUDIT_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| RegistryError::Io("audit.jsonl", e))?;
+    if raw.len() as u64 > MAX_AUDIT_BYTES {
+        return Err(RegistryError::InvalidRecord("audit.jsonl"));
+    }
+    let mut entries = Vec::new();
+    for line in raw
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.iter().all(|b| b.is_ascii_whitespace()))
+    {
+        entries.push(
+            serde_json::from_slice(line)
+                .map_err(|_| RegistryError::InvalidRecord("audit.jsonl"))?,
+        );
+    }
+    Ok(entries)
+}
+
+fn proposal_records(root: &OwnedFd) -> Result<Vec<Value>, RegistryError> {
+    let proposals = match directory_at(root, "proposals", "proposals") {
+        Ok(dir) => dir,
+        Err(RegistryError::NotFound(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut result = Vec::new();
+    for row in fs::Dir::read_from(&proposals).map_err(|e| access_error("proposals", e))? {
+        let row = row.map_err(|e| access_error("proposal", e))?;
+        if row.file_name().to_bytes().starts_with(b".") {
+            continue;
+        }
+        let Some(dir) = optional_directory_at(&proposals, row.file_name())? else {
+            continue;
+        };
+        let record = match object_at(&dir, "proposal.json") {
+            Ok(record) => record,
+            Err(RegistryError::NotFound(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        let name = row
+            .file_name()
+            .to_str()
+            .map_err(|_| RegistryError::InvalidRecord("proposal directory"))?;
+        if record["id"].as_str() != Some(name) {
+            return Err(RegistryError::InvalidRecord("proposal.json"));
+        }
+        result.push(record);
+    }
+    result.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Ok(result)
+}
+
+fn proposal_tree(root: &OwnedFd, id: &str) -> Result<(Value, crate::package::Tree), RegistryError> {
+    if id.len() > 255
+        || !id.chars().any(char::is_alphanumeric)
+        || !id.chars().all(|c| c == '-' || c.is_alphanumeric())
+    {
+        return Err(RegistryError::InvalidName);
+    }
+    let proposals = directory_at(root, "proposals", "proposals")?;
+    let dir = directory_at(&proposals, id, "proposal")?;
+    let record = object_at(&dir, "proposal.json")?;
+    if record["id"].as_str() != Some(id) {
+        return Err(RegistryError::InvalidRecord("proposal.json"));
+    }
+    let expected = record["digest"]
+        .as_str()
+        .ok_or(RegistryError::InvalidRecord("proposal.json"))?;
+    let pack = directory_at(&dir, "package", "package")?;
+    let files = crate::package_tree::read_tree_at(pack).map_err(RegistryError::Tree)?;
+    crate::package::verify_digest(&files, expected, &format!("proposal {id}"))
+        .map_err(RegistryError::Package)?;
+    Ok((record, files))
+}
+
 fn verified_tree(
     root: &OwnedFd,
     name: &str,
@@ -250,6 +333,175 @@ impl Registry {
             Ok(())
         })?;
         Ok(registry)
+    }
+
+    /// CLI-style catalog metadata for a single skill.
+    pub fn skill_info(&self, name: &str) -> Result<Value, RegistryError> {
+        if !valid_name(name) {
+            return Err(RegistryError::InvalidName);
+        }
+        self.with_read_lock(|root| {
+            let skills = directory_at(root, "skills", "skills")?;
+            let dir = directory_at(&skills, name, "skill")?;
+            let records = release_records(&dir, name)?;
+            let ordered = crate::catalog::order_releases(&records).map_err(RegistryError::Catalog)?;
+            let latest = ordered.latest_reviewed();
+            let shown = latest.or_else(|| ordered.iter().last()).ok_or(RegistryError::NotFound("release"))?;
+            let versions = ordered.iter().map(|record| json!({
+                "version": record["version"], "status": record["status"], "digest": record["digest"],
+                "submitted_by": record["provenance"]["submitted_by"]["actor"],
+                "submitted_at": record["provenance"]["submitted_at"],
+                "reviewed_by": record["review"]["reviewer"],
+                "changelog": record.get("changelog").cloned().unwrap_or_else(|| json!("")),
+            })).collect::<Vec<_>>();
+            let mut open_proposals = Vec::new();
+            let proposals = match directory_at(root, "proposals", "proposals") {
+                Ok(dir) => Some(dir),
+                Err(RegistryError::NotFound(_)) => None,
+                Err(e) => return Err(e),
+            };
+            if let Some(proposals) = proposals {
+                for entry in fs::Dir::read_from(&proposals).map_err(|e| access_error("proposals", e))? {
+                    let entry = entry.map_err(|e| access_error("proposal", e))?;
+                    let part = entry.file_name();
+                    if part.to_bytes().starts_with(b".") { continue; }
+                    let Some(dir) = optional_directory_at(&proposals, part)? else { continue };
+                    let proposal = match object_at(&dir, "proposal.json") {
+                        Ok(p) => p,
+                        Err(RegistryError::NotFound(_)) => continue,
+                        Err(e) => return Err(e),
+                    };
+                    if proposal["skill"] == name && proposal["status"] == "open" {
+                        let id = proposal["id"].as_str().ok_or(RegistryError::InvalidRecord("proposal.json"))?;
+                        open_proposals.push(id.to_owned());
+                    }
+                }
+            }
+            open_proposals.sort();
+            Ok(json!({
+                "name": name, "description": shown.get("description").cloned().unwrap_or_else(|| json!("")),
+                "latest_reviewed": latest.map(|record| &record["version"]),
+                "versions": versions, "open_proposals": open_proposals,
+            }))
+        })
+    }
+
+    pub fn audit(&self, limit: usize) -> Result<Vec<Value>, RegistryError> {
+        self.with_read_lock(|root| {
+            let mut entries = audit_entries(root)?;
+            if limit != 0 {
+                return Ok(entries.split_off(entries.len().saturating_sub(limit)));
+            }
+            Ok(entries)
+        })
+    }
+
+    pub fn proposals(&self, skill: Option<&str>) -> Result<Vec<Value>, RegistryError> {
+        self.with_read_lock(|root| {
+            Ok(proposal_records(root)?.into_iter()
+                .filter(|record| skill.is_none_or(|name| name.is_empty() || record["skill"] == name))
+                .map(|record| json!({
+                    "id": record["id"], "skill": record["skill"], "base_version": record["base_version"],
+                    "status": record["status"], "rationale": record["rationale"], "digest": record["digest"],
+                    "submitted_by": record["submitted_by"], "submitted_at": record["submitted_at"],
+                    "decision": record["decision"],
+                })).collect())
+        })
+    }
+
+    pub fn proposal_diff(&self, id: &str) -> Result<Value, RegistryError> {
+        self.with_read_lock(|root| {
+            let (record, proposed) = proposal_tree(root, id)?;
+            let name = record["skill"]
+                .as_str()
+                .ok_or(RegistryError::InvalidRecord("proposal.json"))?;
+            let old = record["base_version"]
+                .as_str()
+                .ok_or(RegistryError::InvalidRecord("proposal.json"))?;
+            validate_release_path(name, old)?;
+            let base = verified_tree(root, name, old)?;
+            let result = crate::diff::diff_trees(
+                &base,
+                &proposed,
+                &format!("{name}@{old}"),
+                &format!("proposal-{id}"),
+            );
+            let mut value = serde_json::to_value(result)
+                .map_err(|_| RegistryError::InvalidRecord("proposal diff"))?;
+            value["id"] = json!(id);
+            value["skill"] = json!(name);
+            value["base_version"] = json!(old);
+            Ok(value)
+        })
+    }
+
+    pub fn verify(&self) -> Result<Value, RegistryError> {
+        use std::collections::BTreeMap;
+        self.with_read_lock(|root| {
+            let mut problems = Vec::new();
+            let mut checked = 0;
+            let entries = audit_entries(root)?;
+            let mut prev = "0".repeat(64);
+            for (i, e) in entries.iter().enumerate() {
+                let computed = crate::audit::entry_hash(e).ok();
+                if e["seq"].as_u64() != Some(i as u64) || e["prev"].as_str() != Some(&prev)
+                    || computed.as_deref() != e["hash"].as_str() || computed.is_none()
+                {
+                    problems.push(format!("audit log entry {i} breaks the hash chain (edited, removed or reordered)"));
+                    break;
+                }
+                prev = computed.expect("matched audit entry");
+            }
+            let mut reviewed = BTreeMap::new();
+            let mut submitted = BTreeMap::new();
+            for e in &entries {
+                if let Some(subject) = e["subject"].as_str() {
+                    let digest = e["details"]["digest"].as_str();
+                    match e["action"].as_str() {
+                        Some("version.approved") => { reviewed.insert(subject, digest); }
+                        Some("version.submitted") => { submitted.insert(subject, digest); }
+                        _ => {}
+                    }
+                }
+            }
+            let skills = directory_at(root, "skills", "skills")?;
+            let mut seen = BTreeMap::new();
+            for row in fs::Dir::read_from(&skills).map_err(|e| access_error("skills", e))? {
+                let row = row.map_err(|e| access_error("skill", e))?;
+                if row.file_name().to_bytes().starts_with(b".") { continue; }
+                if let Some(dir) = optional_directory_at(&skills, row.file_name())? {
+                    let name = row.file_name().to_str().map_err(|_| RegistryError::InvalidName)?;
+                    if !valid_name(name) { return Err(RegistryError::InvalidName); }
+                    seen.insert(name.to_owned(), dir);
+                }
+            }
+            for (name, dir) in seen {
+                let records = release_records(&dir, &name)?;
+                let records = crate::catalog::order_releases(&records).map_err(RegistryError::Catalog)?;
+                for r in records.iter() {
+                    let version = r["version"].as_str().ok_or(RegistryError::InvalidRecord("release.json"))?;
+                    let status = r["status"].as_str().ok_or(RegistryError::InvalidRecord("release.json"))?;
+                    let digest = r["digest"].as_str().ok_or(RegistryError::InvalidRecord("release.json"))?;
+                    let reference = format!("{name}@{version}");
+                    checked += 1;
+                    if let Err(error) = verified_tree(root, &name, version) {
+                        problems.push(error.to_string());
+                    }
+                    let expected = if matches!(status, "reviewed" | "withdrawn") { &reviewed } else { &submitted };
+                    match expected.get(reference.as_str()).copied().flatten() {
+                        None => problems.push(format!("{reference} is {status} but the audit log has no matching record")),
+                        Some(other) if other != digest => problems.push(format!("{reference} digest {digest} differs from the audited digest {other}")),
+                        _ => {}
+                    }
+                }
+            }
+            for proposal in proposal_records(root)? {
+                let id = proposal["id"].as_str().ok_or(RegistryError::InvalidRecord("proposal.json"))?;
+                checked += 1;
+                if let Err(error) = proposal_tree(root, id) { problems.push(error.to_string()); }
+            }
+            Ok(json!({"ok": problems.is_empty(), "checked": checked, "audit_entries": entries.len(), "problems": problems}))
+        })
     }
 
     /// Return the existing release JSON unchanged on an ordinary registry:

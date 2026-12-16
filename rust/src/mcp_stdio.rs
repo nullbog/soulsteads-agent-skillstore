@@ -1,11 +1,23 @@
-//! Skillstore MCP JSONL transport. The caller supplies only active tool definitions
+//! Skillstore MCP JSONL transport backed by the official MCP SDK. The caller supplies only active tool definitions
 //! and a dispatcher returning client-safe result/error payloads.
+use rmcp::{
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
+        Tool,
+    },
+    service::{RequestContext, RoleServer},
+    transport::{async_rw::AsyncRwTransport, stdio_pipes},
+    ErrorData, ServerHandler, ServiceExt,
+};
 use serde_json::{json, Map, Value};
 use std::fmt::Write as _;
-use std::io::{self, BufRead, Write};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
-const SUPPORTED_PROTOCOLS: [&str; 3] = ["2026-07-28", "2025-11-25", "2024-11-05"];
 
 /// The shared Python-side catalog, in wire order. Before advertising these definitions,
 /// retain only tools backed by the dispatcher's available operations and configuration.
@@ -69,134 +81,99 @@ pub fn definitions(contribution: bool, backup: bool) -> Vec<Value> {
     tools
 }
 
-/// Process one bounded JSON value per line and flush each reply before reading the next.
-/// `Err(payload)` from dispatch represents a structured, already sanitized tool error.
-/// No transport errors, raw frames, or operation data are emitted to stderr.
-pub fn serve<R: BufRead, W: Write, F>(
-    mut reader: R,
-    mut writer: W,
-    version: &str,
-    tools: &[Value],
-    mut dispatch: F,
-) -> io::Result<()>
+/// Serve on real standard streams, with the SDK handling bounded JSONL framing,
+/// lifecycle, protocol negotiation and JSON-RPC envelopes.
+pub fn serve<F>(version: &str, tools: &[Value], dispatch: F) -> io::Result<()>
 where
-    F: FnMut(&str, &Map<String, Value>) -> Result<Value, Value>,
+    F: FnMut(&str, &Map<String, Value>) -> Result<Value, Value> + Send + 'static,
 {
-    let mut frame = Vec::new();
-    while let Some(oversize) = read_frame(&mut reader, &mut frame)? {
-        let response = if oversize {
-            Some(error(&Value::Null, -32602, "request exceeds size limit"))
-        } else {
-            match serde_json::from_slice::<Value>(&frame) {
-                Ok(Value::Object(request)) => reply(&request, version, tools, &mut dispatch),
-                Ok(_) => Some(error(&Value::Null, -32602, "request must be an object")),
-                // Keep malformed frame diagnostics independent of input contents.
-                Err(_) => Some(error(&Value::Null, -32602, "invalid JSON request")),
-            }
-        };
-        if let Some(response) = response {
-            serde_json::to_writer(&mut writer, &response).map_err(io::Error::other)?;
-            writer.write_all(b"\n")?;
-            writer.flush()?;
-        }
+    let typed_tools = tools
+        .iter()
+        .cloned()
+        .map(serde_json::from_value)
+        .collect::<Result<Vec<Tool>, _>>()
+        .map_err(io::Error::other)?;
+    // Keep an owning reference outside the runtime. A dispatch closure may own
+    // a blocking HTTP client whose final drop must also happen outside Tokio.
+    let dispatch = Arc::new(Mutex::new(dispatch));
+    let handler = Handler {
+        version: version.to_owned(),
+        tools: Arc::from(tools),
+        typed_tools,
+        dispatch: Arc::clone(&dispatch),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let (read, write) = stdio_pipes();
+        let transport = AsyncRwTransport::new(read, write).with_max_line_length(MAX_FRAME_BYTES);
+        let service = handler
+            .serve(transport)
+            .await
+            .map_err(|_| io::Error::other("MCP initialization failed"))?;
+        service
+            .waiting()
+            .await
+            .map_err(|_| io::Error::other("MCP service task failed"))?;
+        Ok(())
+    })
+}
+
+struct Handler<F> {
+    version: String,
+    tools: Arc<[Value]>,
+    typed_tools: Vec<Tool>,
+    dispatch: Arc<Mutex<F>>,
+}
+
+impl<F> ServerHandler for Handler<F>
+where
+    F: FnMut(&str, &Map<String, Value>) -> Result<Value, Value> + Send + 'static,
+{
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("skillstore", &self.version))
+            .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
-    Ok(())
-}
 
-/// Skip an entire oversized line without allocating it or desynchronizing the next request.
-fn read_frame(reader: &mut impl BufRead, bytes: &mut Vec<u8>) -> io::Result<Option<bool>> {
-    bytes.clear();
-    let mut received = false;
-    let mut oversize = false;
-    loop {
-        let buf = reader.fill_buf()?;
-        if buf.is_empty() {
-            return Ok(received.then_some(oversize));
-        }
-        received = true;
-        let newline = buf.iter().position(|&byte| byte == b'\n');
-        let len = newline.unwrap_or(buf.len());
-        if !oversize && len <= MAX_FRAME_BYTES - bytes.len() {
-            bytes.extend_from_slice(&buf[..len]);
-        } else {
-            oversize = true;
-        }
-        reader.consume(len + usize::from(newline.is_some()));
-        if newline.is_some() {
-            return Ok(Some(oversize));
-        }
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.typed_tools.clone()))
     }
-}
 
-fn error(id: &Value, code: i32, message: &str) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
-}
-
-fn python_kind(value: &Value) -> &str {
-    match value {
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Number(number) if number.is_f64() => "float",
-        Value::Number(_) => "int",
-        Value::String(_) => "str",
-        Value::Array(_) => "list",
-        Value::Object(_) => "dict",
-    }
-}
-
-fn reply(
-    request: &Map<String, Value>,
-    version: &str,
-    tools: &[Value],
-    dispatch: &mut impl FnMut(&str, &Map<String, Value>) -> Result<Value, Value>,
-) -> Option<Value> {
-    // Key absence is a notification; an explicitly null id still expects a reply.
-    let id = request.get("id")?;
-    let result = match request.get("method").and_then(Value::as_str) {
-        Some("initialize") => {
-            let requested = request
-                .get("params")
-                .and_then(|params| params.get("protocolVersion"));
-            let protocol = match requested {
-                None | Some(Value::Null) => SUPPORTED_PROTOCOLS[2],
-                Some(Value::String(version)) if SUPPORTED_PROTOCOLS.contains(&version.as_str()) => {
-                    version
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let tools = Arc::clone(&self.tools);
+        let dispatch = Arc::clone(&self.dispatch);
+        tokio::task::spawn_blocking(move || {
+            let args = request.arguments.unwrap_or_default();
+            let result = match validated(&tools, Some(request.name.as_ref()), Some(&args)) {
+                Ok((name, args)) => {
+                    let mut dispatch = dispatch.lock().map_err(|_| {
+                        ErrorData::internal_error("MCP tool dispatch unavailable", None)
+                    })?;
+                    match dispatch(name, args) {
+                        Ok(data) => tool_result(&data, false),
+                        Err(data) => tool_result(&data, true),
+                    }
                 }
-                _ => SUPPORTED_PROTOCOLS[0],
-            };
-            json!({"protocolVersion":protocol,"capabilities":{"tools":{}},"serverInfo":{"name":"skillstore","version":version}})
-        }
-        Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools":tools}),
-        Some("tools/call") => {
-            let empty = Map::new();
-            let params = match request.get("params") {
-                None => &empty,
-                Some(Value::Object(value)) => value,
-                Some(other) => {
-                    let message = format!("'{}' object has no attribute 'get'", python_kind(other));
-                    return Some(error(id, -32602, &message));
-                }
-            };
-            let name = params.get("name").and_then(Value::as_str);
-            let args = match params.get("arguments") {
-                None => Some(&empty),
-                Some(value) => value.as_object(),
-            };
-            match validated(tools, name, args) {
-                Ok((name, args)) => match dispatch(name, args) {
-                    Ok(data) => tool_result(&data, false),
-                    Err(data) => tool_result(&data, true),
-                },
                 Err(message) => tool_result(
                     &json!({"ok":false,"error":"usage_error","message":message}),
                     true,
                 ),
-            }
-        }
-        _ => return Some(error(id, -32601, "method not found")),
-    };
-    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+            };
+            Ok(result.into())
+        })
+        .await
+        .map_err(|_| ErrorData::internal_error("MCP tool dispatch failed", None))?
+    }
 }
 
 fn validated<'a, 'b>(
@@ -229,10 +206,15 @@ fn validated<'a, 'b>(
     Ok((name, args))
 }
 
-fn tool_result(data: &Value, is_error: bool) -> Value {
+fn tool_result(data: &Value, is_error: bool) -> CallToolResult {
     let mut text = String::new();
     write_text_json(data, &mut text);
-    json!({"content":[{"type":"text","text":text}],"isError":is_error})
+    let content = vec![ContentBlock::text(text)];
+    if is_error {
+        CallToolResult::error(content)
+    } else {
+        CallToolResult::success(content)
+    }
 }
 
 // The Python wire encodes the text payload using json.dumps (ASCII escapes and
@@ -285,32 +267,6 @@ fn write_escaped_text(value: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
-
-    fn run(frames: &[u8], tools: &[Value], calls: &mut Vec<String>) -> Vec<Value> {
-        let mut output = Vec::new();
-        serve(
-            Cursor::new(frames),
-            &mut output,
-            "test",
-            tools,
-            |name, args| {
-                calls.push(name.into());
-                if name == "skillstore_status" {
-                    Err(json!({"ok":false,"error":"store_unavailable","message":"offline"}))
-                } else {
-                    Ok(json!({"name":args["name"],"versions":["一🦉"]}))
-                }
-            },
-        )
-        .unwrap();
-        output
-            .split(|&byte| byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .map(|line| serde_json::from_slice(line).unwrap())
-            .collect()
-    }
-
     #[test]
     fn complete_catalog_matches_python_oracle() {
         use sha2::{Digest, Sha256};
@@ -327,89 +283,30 @@ mod tests {
     }
 
     #[test]
-    fn negotiation_notifications_and_null_ids_are_ordered() {
-        let rows = run(
-            br#"{"method":"ping"}
-{"id":null,"method":"ping"}
-{"id":1,"method":"initialize"}
-{"id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
-{"id":3,"method":"initialize","params":{"protocolVersion":[]}}
-{"id":4,"method":"unknown"}"#,
-            &[],
-            &mut vec![],
-        );
-        assert_eq!(rows.len(), 5);
-        assert_eq!(rows[0], json!({"jsonrpc":"2.0","id":null,"result":{}}));
-        assert_eq!(rows[1]["result"]["protocolVersion"], "2024-11-05");
-        assert_eq!(rows[2]["result"]["protocolVersion"], "2025-11-25");
-        assert_eq!(rows[3]["result"]["protocolVersion"], "2026-07-28");
-        assert_eq!(rows[4], error(&json!(4), -32601, "method not found"));
-    }
-
-    #[test]
-    fn only_advertised_valid_calls_dispatch() {
-        let mut calls = vec![];
-        let tools: Vec<_> = definitions(true, true)
-            .into_iter()
-            .filter(|tool| {
-                matches!(
-                    tool["name"].as_str(),
-                    Some("skillstore_inspect" | "skillstore_status")
-                )
-            })
-            .collect();
-        let rows = run(
-            br#"{"id":0,"method":"tools/list"}
-{"id":1,"method":"tools/call","params":{"name":"skillstore_submit"}}
-{"id":2,"method":"tools/call","params":{"name":"skillstore_inspect","arguments":{"name":20}}}
-{"id":3,"method":"tools/call","params":null}
-{"id":4,"method":"tools/call","params":{"name":"skillstore_inspect","arguments":{"name":"a"}}}
-{"id":5,"method":"tools/call","params":{"name":"skillstore_status"}}
-"#,
-            &tools,
-            &mut calls,
-        );
-        assert_eq!(rows[0]["result"]["tools"], json!(tools));
-        assert_eq!(rows[1]["result"]["isError"], true);
-        assert!(rows[1]["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("unknown tool"));
-        assert!(rows[2]["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("invalid tool arguments"));
+    fn typed_catalog_and_tool_payload_match_python() {
+        let tools = definitions(true, true);
+        for original in &tools {
+            let typed: Tool = serde_json::from_value(original.clone()).unwrap();
+            assert_eq!(serde_json::to_value(typed).unwrap(), *original);
+        }
+        let args = json!({"name":"a"});
+        assert!(validated(&tools, Some("skillstore_inspect"), args.as_object()).is_ok());
         assert_eq!(
-            rows[3],
-            error(
-                &json!(3),
-                -32602,
-                "'NoneType' object has no attribute 'get'"
-            )
+            validated(&tools, Some("not_advertised"), args.as_object()),
+            Err("unknown tool")
         );
+        let args = json!({"name":20});
         assert_eq!(
-            rows[4]["result"]["content"][0]["text"],
+            validated(&tools, Some("skillstore_inspect"), args.as_object()),
+            Err("invalid tool arguments")
+        );
+        let result =
+            serde_json::to_value(tool_result(&json!({"name":"a","versions":["一🦉"]}), false))
+                .unwrap();
+        assert_eq!(result["isError"], false);
+        assert_eq!(
+            result["content"][0]["text"],
             r#"{"name": "a", "versions": ["\u4e00\ud83e\udd89"]}"#
         );
-        assert_eq!(rows[5]["result"]["isError"], true);
-        assert_eq!(calls, ["skillstore_inspect", "skillstore_status"]);
-    }
-
-    #[test]
-    fn invalid_or_oversized_frames_preserve_following_messages() {
-        let mut frames = b"[]\n{\n".to_vec();
-        frames.extend(std::iter::repeat_n(b' ', MAX_FRAME_BYTES + 1));
-        frames.extend_from_slice(b"\n{\"id\":42,\"method\":\"ping\"}\n");
-        let rows = run(&frames, &[], &mut vec![]);
-        assert_eq!(
-            rows[0],
-            error(&Value::Null, -32602, "request must be an object")
-        );
-        assert_eq!(rows[1], error(&Value::Null, -32602, "invalid JSON request"));
-        assert_eq!(
-            rows[2],
-            error(&Value::Null, -32602, "request exceeds size limit")
-        );
-        assert_eq!(rows[3]["id"], 42);
     }
 }

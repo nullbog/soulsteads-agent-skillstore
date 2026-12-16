@@ -83,7 +83,8 @@ async def http(url, token, store, reviewed):
 
         async def modern(method, **params):
             metadata = {"io.modelcontextprotocol/protocolVersion": protocol,
-                        "io.modelcontextprotocol/clientCapabilities": {}}
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                        "io.modelcontextprotocol/clientInfo": {"name": "skillstore-qualifier", "version": "1.0"}}
             headers = {"Mcp-Method": method, "MCP-Protocol-Version": protocol,
                        "Accept": "application/json, text/event-stream"}
             if "uri" in params:

@@ -7,10 +7,7 @@ use crate::{
     remote_client::{encode_package, RemoteClient},
 };
 use serde_json::{json, Map, Value};
-use std::{
-    io::{BufRead, Write},
-    path::Path,
-};
+use std::path::PathBuf;
 
 fn rejected(code: &str, value: impl ToString) -> Value {
     json!({"ok": false, "error": code, "message": value.to_string()})
@@ -42,24 +39,22 @@ fn target_error(e: install::ManagedError) -> Value {
     }
 }
 
-pub struct Setup<'a> {
-    pub root: Option<&'a Path>,
-    pub remote: Option<&'a RemoteClient>,
-    pub target: &'a Path,
+pub struct Setup {
+    pub root: Option<PathBuf>,
+    pub remote: Option<RemoteClient>,
+    pub target: PathBuf,
     pub source: Option<ContributionSource>,
-    pub backup: Option<(&'a str, &'a str)>,
-    pub actor: &'a str,
+    pub backup: Option<(String, String)>,
+    pub actor: String,
 }
 
-pub fn serve<R: BufRead, W: Write>(reader: R, writer: W, setup: Setup<'_>) -> std::io::Result<()> {
+pub fn serve(setup: Setup) -> std::io::Result<()> {
     let definitions = mcp_stdio::definitions(setup.source.is_some(), setup.backup.is_some());
     mcp_stdio::serve(
-        reader,
-        writer,
         env!("CARGO_PKG_VERSION"),
         &definitions,
-        |tool: &str, args: &Map<String, Value>| {
-            let target = setup.target;
+        move |tool: &str, args: &Map<String, Value>| {
+            let target = setup.target.as_path();
             let val = |name: &str| args.get(name).and_then(Value::as_str);
             let required = |name: &str| {
                 val(name).ok_or_else(|| rejected("usage_error", format!("missing {name}")))
@@ -76,6 +71,7 @@ pub fn serve<R: BufRead, W: Write>(reader: R, writer: W, setup: Setup<'_>) -> st
                 "skillstore_backup_hermes" => {
                     let (home, directory) = setup
                         .backup
+                        .as_ref()
                         .ok_or_else(|| rejected("usage_error", "backup is not configured"))?;
                     let output = format!(
                         "{directory}/hermes-skills-{}.tar.gz",
@@ -131,15 +127,15 @@ pub fn serve<R: BufRead, W: Write>(reader: R, writer: W, setup: Setup<'_>) -> st
                     let version = required("version")?;
                     let changelog = val("changelog").unwrap_or("");
                     let provenance = json!({"type":"source","uri":uri,"revision":revision});
-                    return if let Some(remote) = setup.remote {
+                    return if let Some(remote) = setup.remote.as_ref() {
                         remote.call("submit",json!({"package_b64":encode_package(&archive),"version":version,"source":provenance,"changelog":changelog}))
                             .map_err(|e| e.to_payload())
                     } else {
                         crate::submission::submit_local(
-                            setup.root.expect("checked local store"),
+                            setup.root.as_deref().expect("checked local store"),
                             &archive,
                             version,
-                            setup.actor,
+                            &setup.actor,
                             "agent",
                             provenance,
                             changelog,
@@ -149,13 +145,13 @@ pub fn serve<R: BufRead, W: Write>(reader: R, writer: W, setup: Setup<'_>) -> st
                 }
                 let base = required("base_version")?;
                 let rationale = required("rationale")?;
-                return if let Some(remote) = setup.remote {
+                return if let Some(remote) = setup.remote.as_ref() {
                     remote.call("propose",json!({"package_b64":encode_package(&archive),"skill":name,"base_version":base,"rationale":rationale}))
                         .map_err(|e| e.to_payload())
                 } else {
                     let actor = json!({"actor":setup.actor,"kind":"agent","authenticated":false});
                     crate::proposal_store::propose(
-                        setup.root.expect("checked local store"),
+                        setup.root.as_deref().expect("checked local store"),
                         name,
                         base,
                         &actor,
@@ -166,7 +162,7 @@ pub fn serve<R: BufRead, W: Write>(reader: R, writer: W, setup: Setup<'_>) -> st
                     .map_err(|e| rejected("conflict", e))
                 };
             }
-            if let Some(remote) = setup.remote {
+            if let Some(remote) = setup.remote.as_ref() {
                 return match tool {
                     "skillstore_search" => remote
                         .call("list_skills", json!({"query":val("query")}))
@@ -205,6 +201,7 @@ pub fn serve<R: BufRead, W: Write>(reader: R, writer: W, setup: Setup<'_>) -> st
             }
             let root = setup
                 .root
+                .as_deref()
                 .ok_or_else(|| rejected("store_unavailable", "no local store configured"))?;
             let registry = Registry::open(root).map_err(|e| rejected("store_unavailable", e))?;
             let read_error = |e| crate::rpc_dispatch::RpcError::from(e).body;

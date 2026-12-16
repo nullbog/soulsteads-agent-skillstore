@@ -15,8 +15,8 @@ rust/target/debug/skillstore-rust --help
 The candidate supports local and remote catalog reads, Git and directory
 submissions, reviews and proposals, managed installs and offline rollback,
 private revision history and release tickets, and Hermes/tracking backups. It
-can serve the existing web client and the MCP stdio and Streamable HTTP
-interfaces. Its service command renders or writes configuration without
+can serve the existing web client. MCP stdio and Streamable HTTP both use
+the official Rust SDK, with Skillstore handling its own permission checks. Its service command renders or writes configuration without
 starting a user service.
 
 The candidate can reopen the tested interrupted submission, review and proposal
@@ -32,8 +32,8 @@ python3 -B rust/tests/parity.py
 ```
 
 CI runs the Python comparison suite and the installed-binary qualifier on
-Linux and macOS. The qualifier uses the Python MCP SDK as a client; the Rust
-executable does not invoke Python.
+Linux and macOS. Real MCP clients verify both transports. Python is used by
+the test harness only; the native executable does not invoke it.
 
 To assemble a local, unshipped Linux or macOS test archive from an already built
 executable, pass its absolute path and an existing private output directory to

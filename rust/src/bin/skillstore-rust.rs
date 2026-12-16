@@ -1163,18 +1163,18 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 None
             };
             let setup = mcp_local::Setup {
-                root,
-                remote: remote.as_ref(),
-                target: target_path,
+                root: root.map(std::path::Path::to_owned),
+                remote,
+                target: target_path.to_owned(),
                 source,
-                backup,
+                backup: backup.map(|(home, directory)| (home.to_owned(), directory.to_owned())),
                 actor: global
                     .specified_actor
                     .as_deref()
-                    .unwrap_or("mcp-contributor"),
+                    .unwrap_or("mcp-contributor")
+                    .to_owned(),
             };
-            mcp_local::serve(std::io::stdin().lock(), std::io::stdout().lock(), setup)
-                .map_err(Failure::io)?;
+            mcp_local::serve(setup).map_err(Failure::io)?;
             Ok(None)
         }
         "service" => {

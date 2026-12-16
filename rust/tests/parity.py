@@ -225,6 +225,15 @@ def native_transports_parity(driver: Path) -> None:
                 out = subprocess.run([*native_remote, "search", "transport"], env=remote_env,
                     capture_output=True, check=True, text=True, timeout=30)
                 assert json.loads(out.stdout) == local.list_skills("transport") and old_agent not in out.stdout
+                remote_mcp = [*native_remote, "mcp", "--target", str(base / "remote-mcp")]
+                request = {"jsonrpc": "2.0", "id": "search", "method": "tools/call", "params": {
+                    "name": "skillstore_search", "arguments": {"query": "transport"},
+                }}
+                ok = native_stdio_session(remote_mcp, [request], remote_env)[0]["result"]
+                assert not ok["isError"] and json.loads(ok["content"][0]["text"]) == local.list_skills("transport")
+                missing_auth = {key: value for key, value in remote_env.items() if key != "SKILLSTORE_TOKEN"}
+                denied_result = native_stdio_session(remote_mcp, [request], missing_auth)[0]["result"]
+                assert denied_result["isError"] and old_agent not in json.dumps(denied_result)
                 remote_target = base / "remote-install"
                 out = subprocess.run([*native_remote, "install", "--target", str(remote_target), "fixture"], env=remote_env,
                     capture_output=True, check=True, text=True, timeout=30)
@@ -258,13 +267,14 @@ def native_transports_parity(driver: Path) -> None:
                 assert line.startswith("Skillstore Rust MCP listening on http://127.0.0.1:"), line
                 mcp_url = line.split()[-1]
                 def rpc(method, params=None, token=reviewer, protocol=None):
-                    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+                    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
                     if protocol is not None:
                         headers["MCP-Protocol-Version"] = protocol
                         headers["Mcp-Method"] = method
                         params = {**(params or {}), "_meta": {
                             "io.modelcontextprotocol/protocolVersion": protocol,
                             "io.modelcontextprotocol/clientCapabilities": {},
+                            "io.modelcontextprotocol/clientInfo": {"name": "parity", "version": "1"},
                         }}
                         if method == "resources/read":
                             headers["Mcp-Name"] = params["uri"]
@@ -275,8 +285,17 @@ def native_transports_parity(driver: Path) -> None:
                     request = urllib.request.Request(mcp_url, headers=headers, data=json.dumps(
                         {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
                     ).encode())
-                    with urllib.request.urlopen(request, timeout=5) as response:
+                    try:
+                        response = urllib.request.urlopen(request, timeout=5)
+                    except urllib.error.HTTPError as error:
+                        if error.code == 401:
+                            raise
+                        response = error
+                    with response:
                         assert response.headers["Cache-Control"] == "no-store"
+                        if response.headers.get("Content-Type", "").startswith("text/event-stream"):
+                            return json.loads(next(line[5:].strip() for line in response.read().decode().splitlines()
+                                                   if line.startswith("data:")))
                         return json.load(response)
                 try:
                     rpc("initialize", token=None)
@@ -284,7 +303,7 @@ def native_transports_parity(driver: Path) -> None:
                     assert error.code == 401 and error.headers["WWW-Authenticate"] == "Bearer"
                 else:
                     raise AssertionError("unauthenticated Streamable MCP request succeeded")
-                assert rpc("initialize", {"protocolVersion": "2025-11-25"})["result"]["protocolVersion"] == "2025-11-25"
+                assert rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "parity", "version": "1"}})["result"]["protocolVersion"] == "2025-11-25"
                 names = {tool["name"] for tool in rpc("tools/list")["result"]["tools"]}
                 assert names == {"skillstore_search", "skillstore_inspect"}
                 tool = rpc("tools/call", {"name": "skillstore_inspect", "arguments": {"name": "fixture"}})["result"]
@@ -304,30 +323,21 @@ def native_transports_parity(driver: Path) -> None:
 
         target = base / "mcp-target"
         requests = [
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "skillstore_search", "arguments": {"query": "fixture"}}},
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "skillstore_install", "arguments": {"name": "fixture", "version": "1.0.0"}}},
             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "skillstore_status", "arguments": {}}},
         ]
-        output = subprocess.run(
-            [str(cli), "--store", str(root), "mcp", "--target", str(target)],
-            input="".join(json.dumps(row) + "\n" for row in requests),
-            capture_output=True, text=True, check=True, timeout=30,
-        )
-        assert not output.stderr
-        rows = [json.loads(line) for line in output.stdout.splitlines()]
-        assert [row["id"] for row in rows] == [1, 2, 3, 4, 5]
-        assert rows[0]["result"]["protocolVersion"] == "2025-11-25"
-        assert rows[1]["result"]["tools"] == mcp.available_tools(None)
+        rows = native_stdio_session([str(cli), "--store", str(root), "mcp", "--target", str(target)], requests)
+        assert [row["id"] for row in rows] == [2, 3, 4, 5]
+        assert rows[0]["result"]["tools"] == mcp.available_tools(None)
         def content(index):
             result = rows[index]["result"]
             assert result["isError"] is False, result
             return json.loads(result["content"][0]["text"])
-        assert content(2) == local.list_skills("fixture")
-        assert content(3)["version"] == "1.0.0"
-        assert content(4) == Installation(target).status(recover=False)
+        assert content(1) == local.list_skills("fixture")
+        assert content(2)["version"] == "1.0.0"
+        assert content(3) == Installation(target).status(recover=False)
         assert package.read_tree(target / "fixture") == files
 
 
@@ -449,6 +459,32 @@ def native_backup_parity(driver: Path) -> None:
         verify(out)
 
 
+def native_stdio_session(argv, requests, env=None):
+    initialize = {"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "parity", "version": "1"},
+    }}
+    initialized = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    with subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=env,
+    ) as child:
+        try:
+            rows = []
+            for request in (initialize, initialized, *requests):
+                child.stdin.write(json.dumps(request) + "\n")
+                child.stdin.flush()
+                if "id" in request:
+                    assert select.select([child.stdout], [], [], 10)[0], request["method"]
+                    rows.append(json.loads(child.stdout.readline()))
+            child.stdin.close()
+            assert child.wait(timeout=10) == 0
+            assert not child.stderr.read()
+        finally:
+            if child.poll() is None:
+                child.kill()
+    assert rows[0]["id"] == "init" and rows[0]["result"]["protocolVersion"] == "2025-11-25"
+    return rows[1:]
+
+
 def mcp_contribution_and_service_parity(driver: Path) -> None:
     from skillstore import mcp
 
@@ -475,14 +511,12 @@ def mcp_contribution_and_service_parity(driver: Path) -> None:
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
                 "name": "skillstore_backup_hermes", "arguments": {}}},
         ]
-        out = subprocess.run(
+        rows = native_stdio_session(
             [str(cli), "--store", str(root), "mcp", "--harness", "hermes", "--scope", "profile",
              "--root", str(profile), "--source-root", str(source), "--backup-dir", str(backups)],
-            input="".join(json.dumps(row) + "\n" for row in requests), text=True,
-            capture_output=True, check=True, timeout=30,
+            requests,
         )
-        rows = [json.loads(line) for line in out.stdout.splitlines()]
-        assert not out.stderr and len(rows) == 3
+        assert len(rows) == 3
         assert rows[0]["result"]["tools"] == mcp.available_tools(True, True)
         submission = json.loads(rows[1]["result"]["content"][0]["text"])
         assert not rows[1]["result"]["isError"] and submission == local.release("demo", "1.0.0")

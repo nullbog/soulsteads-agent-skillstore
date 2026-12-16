@@ -37,20 +37,20 @@ jobs:
           set -euo pipefail
           export TMPDIR="$(mktemp -d "${RUNNER_TEMP%/}/quickstart-ci.XXXXXXXX")"
           started=$SECONDS
-          bash -n scripts/quickstart.sh
+          bash -n install.sh
           curl -fsSL --proto '=https' --proto-redir '=https' \
-            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/scripts/quickstart.sh" | bash
+            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" | bash
           elapsed=$((SECONDS - started))
           printf 'Release download to verified demo: %s seconds\n' "$elapsed"
           test "$elapsed" -lt 300
           demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
           test "${#demos[@]}" -eq 1
           test -d "${demos[0]}/registry"
-          cat scripts/quickstart.sh | PATH="${demos[0]}/venv/bin:$PATH" bash -s -- --installed
+          cat install.sh | PATH="${demos[0]}/venv/bin:$PATH" bash -s -- --installed
           demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
           test "${#demos[@]}" -eq 2
           export XDG_DATA_HOME="$TMPDIR/data" XDG_CONFIG_HOME="$TMPDIR/config"
-          cat scripts/quickstart.sh | bash -s -- --prepare-service
+          cat install.sh | bash -s -- --prepare-service
           work="$XDG_DATA_HOME/soulsteads-agent-skillstore"
           unit="$XDG_CONFIG_HOME/systemd/user/soulsteads-agent-skillstore.service"
           test "$(stat -c '%a' "$work/local-agent.token")" = 600

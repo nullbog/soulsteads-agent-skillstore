@@ -16,7 +16,7 @@ case "${1-}" in
   -h|--help)
     [[ $# == 1 ]] || die 'See --help.'
     cat <<'HELP'
-Usage: bash scripts/quickstart.sh [--installed|--service|--prepare-service]
+Usage: bash install.sh [--installed|--service|--prepare-service]
 
 Create a disposable Skillstore registry, publish a sample version, and
 find it in the catalog. No harness, model, or login needed. Default:

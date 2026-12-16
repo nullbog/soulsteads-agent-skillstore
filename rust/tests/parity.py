@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -105,6 +108,55 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
 
 
+def fresh_registry_parity(driver: Path) -> None:
+    fixture = {
+        "SKILL.md": (b"---\nname: demo\ndescription: Registry fixture\n---\n# Demo\n", False),
+    }
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-init-") as temp:
+        root = Path(temp) / "registry"
+        native = json.loads(call(driver, "init-fixture", str(root), "Zoë", "human", "Zoë", "Amy", "Zoë"))
+        assert native == json.loads((root / "store.json").read_text())
+        assert native["format"] == 1 and re.fullmatch(r"store-[0-9a-f]{12}", native["store_id"])
+        assert native["policy"] == {
+            "reviewers": ["Amy", "Zoë"], "allow_self_review": False, "allow_agent_review": False,
+        }
+        assert {p.name for p in root.iterdir()} == {"store.json", "audit.jsonl", ".lock", "skills", "proposals"}
+        for name in ("store.json", "audit.jsonl", ".lock"):
+            assert stat.S_IMODE((root / name).stat().st_mode) == 0o600
+        assert (root / ".lock").read_bytes() == b""
+        entry = json.loads((root / "audit.jsonl").read_text())
+        assert entry["actor"] == "Zoë" and entry["actor_kind"] == "human"
+        assert entry["authenticated"] is False
+        assert entry["details"] == {"reviewers": ["Amy", "Zoë"]}
+        assert entry["event_id"] is None and entry["hash"] == _entry_hash(entry)
+        registry = LocalStore(root)
+        assert registry.verify()["ok"]
+        before = {p.name: p.read_bytes() for p in root.iterdir() if p.is_file()}
+        occupied = Path(temp) / "occupied"
+        occupied.mkdir()
+        (occupied / "keep").write_bytes(b"unrelated")
+        for path in (root, occupied):
+            declined = subprocess.run(
+                [str(driver), "init-fixture", str(path), "other", "human"],
+                text=True, capture_output=True, timeout=30,
+            )
+            assert declined.returncode != 0 and not declined.stdout
+            assert "nothing was replaced" in declined.stderr or "AlreadyExists" in declined.stderr
+        assert {p.name: p.read_bytes() for p in root.iterdir() if p.is_file()} == before
+        assert (occupied / "keep").read_bytes() == b"unrelated"
+
+        registry.submit(package.pack(fixture), "1.0.0", make_actor("author"), {
+            "uri": "https://example.org/skills.git", "revision": "synthetic-fixture",
+        })
+        registry.review("demo", "1.0.0", "approve", make_actor("Amy"), "Fixture")
+        destination = Path(temp) / "installed"
+        Installation(destination).install(registry, "demo", "1.0.0")
+        assert package.read_tree(destination / "demo") == fixture
+        assert registry.verify()["ok"]
+        reread = json.loads(call(driver, "read-release", str(root), "demo", "1.0.0"))
+        assert reread == registry.release("demo", "1.0.0")
+
+
 def strict_version_parity(driver: Path) -> None:
     versions = [
         "2.0.0", "1.0.0", "1.0.0-rc.10", "1.0.0-alpha", "1.0.0-rc.2",
@@ -165,6 +217,9 @@ def main() -> None:
     print("PASS: Python and Rust strict version acceptance, rejection, and ordering")
     audit_hash_parity(driver)
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
+    if sys.platform.startswith("linux") and os.geteuid() != 0:
+        fresh_registry_parity(driver)
+        print("PASS: Python verifies, reviews, and installs from a Rust-initialized registry")
     registry_read_parity(driver)
     print("PASS: Rust reads unchanged Python release records at all three review states")
 

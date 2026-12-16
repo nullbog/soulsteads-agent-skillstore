@@ -19,6 +19,13 @@ fn read_archive(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        #[cfg(target_os = "linux")]
+        [cmd, path, actor, actor_kind, reviewers @ ..] if cmd == "init-fixture" => {
+            println!(
+                "{}",
+                skillstore_port::init::init(path, reviewers, actor, actor_kind)?
+            );
+        }
         [cmd, path, name, version] if cmd == "read-release" => {
             let registry = skillstore_port::registry::Registry::open(path)?;
             println!("{}", registry.release(name, version)?);

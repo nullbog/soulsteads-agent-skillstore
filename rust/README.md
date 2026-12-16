@@ -9,7 +9,9 @@ second Skillstore service.
 This first slice covers in-memory package interchange, file manifests and tree
 digests, strict sorting of new release versions, and integer-only audit event
 hashes (not journal I/O). Rust can also read an exact version's release record from a
-Python-created local registry without modifying it. Tree identity is based on
+Python-created local registry without modifying it. On Linux, Rust can also
+initialize a new registry that Python then verifies and uses for submission,
+review, and installation. Tree identity is based on
 sorted paths, modes and hashes, not the gzip compressor's bytes. The parity
 driver is internal and does not replace the Skillstore CLI.
 
@@ -23,9 +25,10 @@ driver is internal and does not replace the Skillstore CLI.
 | Operations | Standalone install/service and supported platforms, shipped bundles, and tested rollback to Python |
 
 The exact-version reader requires an existing registry lock and refuses pending
-transactions. Python remains responsible for recovery. Do not run both writers
-against important state until mixed-version writes
-and recovery are tested. Use disposable copies for cross-implementation tests.
+transactions. Fresh initialization is Linux-only and requires an unused path
+under an existing user-owned parent. It refuses to replace or adopt existing
+paths. Rust cannot mutate or recover a populated registry yet. Use disposable
+copies for cross-implementation tests.
 Before removing Python, prove that the complete workflows work on supported
 platforms and verify a clean rollback using data the Rust build wrote.
 

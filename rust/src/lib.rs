@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+#[cfg(target_os = "linux")]
+pub mod init;
 pub mod package;
 pub mod registry;
 pub mod version;

@@ -14,5 +14,10 @@ sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+getrandom = "0.3"
+time = "0.3"
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
 tempfile = "3"

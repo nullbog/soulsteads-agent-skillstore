@@ -331,6 +331,41 @@ def native_transports_parity(driver: Path) -> None:
         assert package.read_tree(target / "fixture") == files
 
 
+def private_listener_parity(driver: Path) -> None:
+    from skillstore.errors import PermissionDenied
+    from skillstore.remote import RemoteStore
+    from skillstore.server import add_token
+
+    cli = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-private-listener-") as temp:
+        root = Path(temp) / "empty-registry"
+        LocalStore.init(root, ["fixture-reviewer"])
+        token = add_token(root, "fixture-agent", "agent")
+        command = [str(cli), "--store", str(root), "serve", "--port", "0"]
+        no_flag = subprocess.run([*command, "--host", "0.0.0.0"], capture_output=True, timeout=5)
+        assert no_flag.returncode == 64 and not no_flag.stdout
+        assert b"requires --private-read" in no_flag.stderr
+        for bind, announced in (("localhost", "127.0.0.1"), ("0.0.0.0", "0.0.0.0")):
+            with subprocess.Popen([*command, "--host", bind, "--private-read"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as listener:
+                try:
+                    assert select.select([listener.stderr], [], [], 10)[0]
+                    line = listener.stderr.readline().strip()
+                    assert line.startswith(f"Skillstore Rust listening on http://{announced}:"), line
+                    address = "http://127.0.0.1:" + line.rsplit(":", 1)[1]
+                    try:
+                        RemoteStore(address).list_skills()
+                    except PermissionDenied:
+                        pass
+                    else:
+                        raise AssertionError("private listener exposed the catalog without a token")
+                    assert RemoteStore(address, token).list_skills() == []
+                finally:
+                    listener.terminate()
+                    listener.wait(timeout=5)
+        assert json.loads(call(cli, "--store", str(root), "search", "--", "--help")) == []
+
+
 def native_backup_parity(driver: Path) -> None:
     from skillstore.backup import backup_hermes
     from skillstore.restore import restore_hermes
@@ -1501,6 +1536,8 @@ def main() -> None:
             print("PASS: Hermes and tracking backups restore across Python and Rust")
             native_transports_parity(driver)
             print("PASS: native private HTTP and MCP stdio interoperate with the Python client and state")
+            private_listener_parity(driver)
+            print("PASS: private container listener denies anonymous reads and accepts bearer auth")
             mcp_contribution_and_service_parity(driver)
             print("PASS: opt-in MCP contribution and backup work, and the service dry-run is private and loopback-only")
             candidate_cli_workflow(driver)

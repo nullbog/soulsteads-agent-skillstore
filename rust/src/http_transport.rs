@@ -1,4 +1,6 @@
-//! Bounded, loopback-only HTTP/1 transport for Skillstore JSON RPC.
+//! Bounded HTTP/1 transport for Skillstore JSON RPC.
+//! Keep plain HTTP local, or explicitly require authenticated reads when
+//! a private container network or trusted TLS proxy needs a non-loopback bind.
 //!
 //! Dispatch, authorization and registry changes are outside the transport.
 //! No request payloads, credentials or parser errors are logged here.
@@ -45,21 +47,29 @@ pub struct StaticAsset {
     pub csp: &'static str,
 }
 
-pub struct LoopbackServer {
+pub struct HttpServer {
+    loopback_only: bool,
     listener: TcpListener,
     health: Arc<Value>,
     assets: Option<fn(&str) -> Option<StaticAsset>>,
 }
 
-impl LoopbackServer {
-    pub async fn bind(address: SocketAddr, store_id: String, version: String) -> io::Result<Self> {
-        if !address.ip().is_loopback() {
+impl HttpServer {
+    pub async fn bind(
+        address: SocketAddr,
+        store_id: String,
+        version: String,
+        private_reads: bool,
+    ) -> io::Result<Self> {
+        let loopback_only = address.ip().is_loopback();
+        if !loopback_only && !private_reads {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Skillstore HTTP must bind a loopback address",
+                "non-loopback Skillstore HTTP requires --private-read",
             ));
         }
         Ok(Self {
+            loopback_only,
             listener: TcpListener::bind(address).await?,
             health: Arc::new(
                 json!({"ok":true,"service":"skillstore","version":version,"store_id":store_id}),
@@ -91,7 +101,7 @@ impl LoopbackServer {
                 .await
                 .expect("server owns semaphore");
             let (stream, peer) = self.listener.accept().await?;
-            if !peer.ip().is_loopback() {
+            if self.loopback_only && !peer.ip().is_loopback() {
                 continue;
             }
             let handler = handler.clone();
@@ -345,8 +355,8 @@ mod tests {
     #[test]
     fn real_loopback_routes_match_python_oracle() {
         Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            assert!(LoopbackServer::bind("0.0.0.0:0".parse().unwrap(), "fixture".into(), "0.2.0".into()).await.is_err());
-            let http = LoopbackServer::bind("127.0.0.1:0".parse().unwrap(), "fixture".into(), "0.2.0".into()).await.unwrap();
+            assert!(HttpServer::bind("0.0.0.0:0".parse().unwrap(), "fixture".into(), "0.2.0".into(), false).await.is_err());
+            let http = HttpServer::bind("127.0.0.1:0".parse().unwrap(), "fixture".into(), "0.2.0".into(), false).await.unwrap();
             let addr = http.local_addr().unwrap();
             let task = tokio::spawn(http.serve(|request| {
                 assert_eq!(request.authorization.as_deref(), Some("Bearer fixture-only"));

@@ -708,11 +708,18 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
         "serve" => {
             let options = Options::parse(args, &["host", "port"], &["private-read"])?;
             options.arity(0, 0)?;
-            let host = options
-                .get("host")
-                .unwrap_or("127.0.0.1")
-                .parse::<std::net::IpAddr>()
-                .map_err(|_| Failure::usage("host must be a loopback IP address"))?;
+            let name = options.get("host").unwrap_or("127.0.0.1");
+            let host = if name.eq_ignore_ascii_case("localhost") {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            } else {
+                name.parse::<std::net::IpAddr>()
+                    .map_err(|_| Failure::usage("host must be an IP address or localhost"))?
+            };
+            if !host.is_loopback() && options.get("private-read").is_none() {
+                return Err(Failure::usage(
+                    "non-loopback Skillstore HTTP requires --private-read",
+                ));
+            }
             let port = options
                 .get("port")
                 .unwrap_or("8765")
@@ -1238,7 +1245,11 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    if args
+        .iter()
+        .take_while(|a| a.as_str() != "--")
+        .any(|a| a == "--help" || a == "-h")
+    {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }

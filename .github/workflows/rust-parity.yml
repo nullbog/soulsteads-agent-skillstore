@@ -57,6 +57,7 @@ jobs:
           test -n "$bin"
           "${bin%/*}/skillstore" --version
           python -B scripts/qualify_release.py --skillstore "$bin" --scratch "$scratch"
+          python -B rust/tests/qualify_cutover.py --skillstore "$bin"
       - name: Run existing management journeys against the native service in Chromium
         if: runner.os == 'Linux'
         env:

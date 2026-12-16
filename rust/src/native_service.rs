@@ -2,7 +2,7 @@
 //! replace the supported Python service yet.
 
 use crate::{
-    http_transport::{LoopbackServer, RpcError, StaticAsset},
+    http_transport::{HttpServer, RpcError, StaticAsset},
     registry::Registry,
 };
 use std::{error::Error, io, net::SocketAddr, path::Path};
@@ -56,7 +56,7 @@ pub fn serve(
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let server = LoopbackServer::bind(address, store_id, version.to_owned())
+        let server = HttpServer::bind(address, store_id, version.to_owned(), private_read)
             .await?
             .with_assets(asset);
         // Port 0 is useful for a local transient test. Never print tokens or RPC arguments.

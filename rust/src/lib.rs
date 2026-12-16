@@ -4,6 +4,7 @@
 pub mod audit;
 #[cfg(target_os = "linux")]
 pub mod audit_log;
+pub mod catalog;
 pub mod diff;
 mod frontmatter;
 #[cfg(target_os = "linux")]

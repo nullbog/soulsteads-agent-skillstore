@@ -614,6 +614,44 @@ def directory_and_download_parity(driver: Path) -> None:
         assert registry.verify()["ok"]
 
 
+def catalog_registry_parity(driver: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="skillstore-catalog-") as temp:
+        root = Path(temp) / "registry"
+        registry = LocalStore.init(root, ["reviewer"])
+        author, reviewer = make_actor("author"), make_actor("reviewer")
+        files = {
+            "SKILL.md": ("---\nname: demo\ndescription: Straße and Σ résumé\n---\nHello\n".encode(), False),
+        }
+        for version in ("1.0.0", "2.0.0", "3.0.0-rc.2", "3.0.0-rc.10", "4.0.0", "5.0.0"):
+            registry.submit(package.pack(files), version, author)
+        for version in ("1.0.0", "2.0.0", "3.0.0-rc.2", "3.0.0-rc.10"):
+            registry.review("demo", version, "approve", reviewer, "Fixture")
+        registry.withdraw("demo", "2.0.0", reviewer, "Fixture")
+        registry.review("demo", "5.0.0", "reject", reviewer, "Fixture")
+        only_pending = {"SKILL.md": (b"---\nname: new-skill\ndescription: Pending fixture\n---\nBody\n", False)}
+        registry.submit(package.pack(only_pending), "0.1.0", author)
+        for query in ("", "SS σ", "STRASSE\x1fRÉSUMÉ", "résumé missing", "pending fixture"):
+            for include in (False, True):
+                native = json.loads(call(driver, "list-skills", str(root), query, str(include).lower()))
+                assert native == registry.list_skills(query, include), (query, include, native)
+        latest = json.loads(call(driver, "latest-reviewed", str(root), "demo"))
+        assert latest == registry.release("demo") and latest["version"] == "1.0.0"
+
+        # Simulate a recorded release from the old version syntax, not a new
+        # submission. The original spelling must remain the exact on-disk key.
+        versions = root / "skills/demo/versions"
+        old_dir = versions / "1.0.0"
+        legacy = "1٢.0.0"
+        prior = registry.release("demo", "1.0.0")
+        prior["version"] = legacy
+        (old_dir / "release.json").write_text(json.dumps(prior))
+        old_dir.rename(versions / legacy)
+        assert json.loads(call(driver, "read-release", str(root), "demo", legacy)) == registry.release("demo", legacy)
+        assert json.loads(call(driver, "latest-reviewed", str(root), "demo")) == registry.release("demo")
+        native = json.loads(call(driver, "list-skills", str(root), "", "true"))
+        assert native == registry.list_skills(None, True)
+
+
 def latest_registry_parity(driver: Path) -> None:
     fixture = {"SKILL.md": (b"---\nname: demo\ndescription: Review fixture\n---\nDemo\n", False)}
     with tempfile.TemporaryDirectory(prefix="skillstore-rust-latest-") as temp:
@@ -802,6 +840,8 @@ def main() -> None:
     print("PASS: Rust diff matches the Python registry and 70 archive comparisons")
     directory_and_download_parity(driver)
     print("PASS: Rust reads Python skill trees and only exports digest-verified registry archives")
+    catalog_registry_parity(driver)
+    print("PASS: Rust catalog preserves Python visibility, Unicode search, and recorded legacy versions")
     latest_registry_parity(driver)
     print("PASS: Rust and Python choose the same latest reviewed release")
     registry_read_parity(driver)

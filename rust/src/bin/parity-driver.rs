@@ -134,6 +134,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             intent.verify_metadata(&metadata)?;
             std::io::stdout().lock().write_all(&intent.encode()?)?;
         }
+        [cmd, path, query, unreviewed] if cmd == "list-skills" => {
+            let registry = skillstore_port::registry::Registry::open(path)?;
+            println!(
+                "{}",
+                json!(registry.list_skills(Some(query), unreviewed.parse()?)?)
+            );
+        }
         [cmd, path, name] if cmd == "latest-reviewed" => {
             let registry = skillstore_port::registry::Registry::open(path)?;
             println!("{}", registry.latest_reviewed(name)?);

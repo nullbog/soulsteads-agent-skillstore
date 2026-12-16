@@ -4,7 +4,7 @@
 //! existing registry under a shared lock, refuses pending transactions, and
 //! never creates paths. Registry descendants are opened relative to directory
 //! descriptors without following symlinks. The caller chooses the root path
-//! (including its ancestors). Only canonical ASCII version paths are supported.
+//! (including its ancestors). Recorded version paths retain their original spellings.
 
 use rustix::{
     fd::{AsFd, OwnedFd},
@@ -25,6 +25,7 @@ pub enum RegistryError {
     NoReviewedRelease,
     Package(crate::package::PackageError),
     Tree(crate::package_tree::TreeError),
+    Catalog(crate::catalog::CatalogError),
     NotFound(&'static str),
     InvalidRecord(&'static str),
     Io(&'static str, std::io::Error),
@@ -35,7 +36,7 @@ impl fmt::Display for RegistryError {
         match self {
             Self::InvalidName => f.write_str("invalid skill name"),
             Self::InvalidVersion => {
-                f.write_str("expected an ASCII MAJOR.MINOR.PATCH[-prerelease] version")
+                f.write_str("expected a recorded MAJOR.MINOR.PATCH[-prerelease] version")
             }
             Self::Busy => f.write_str("registry is busy; try again"),
             Self::PendingTransaction => {
@@ -43,6 +44,7 @@ impl fmt::Display for RegistryError {
             }
             Self::Package(error) => fmt::Display::fmt(error, f),
             Self::Tree(error) => fmt::Display::fmt(error, f),
+            Self::Catalog(error) => fmt::Display::fmt(error, f),
             Self::NoReviewedRelease => f.write_str("skill has no reviewed release"),
             Self::NotFound(path) => write!(f, "registry entry not found: {path}"),
             Self::InvalidRecord(path) => write!(f, "invalid registry record: {path}"),
@@ -57,6 +59,7 @@ impl Error for RegistryError {
             Self::Io(_, error) => Some(error),
             Self::Package(error) => Some(error),
             Self::Tree(error) => Some(error),
+            Self::Catalog(error) => Some(error),
             _ => None,
         }
     }
@@ -127,7 +130,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn valid_version(version: &str) -> bool {
-    crate::version::Version::parse(version).is_ok()
+    crate::recorded_version::RecordedVersion::parse(version).is_ok()
 }
 
 fn validate_release_path(name: &str, version: &str) -> Result<(), RegistryError> {
@@ -156,6 +159,55 @@ fn open_release(
         return Err(RegistryError::InvalidRecord("release.json"));
     }
     Ok((release, record))
+}
+
+fn optional_directory_at(
+    parent: &impl AsFd,
+    name: &std::ffi::CStr,
+) -> Result<Option<OwnedFd>, RegistryError> {
+    match fs::openat(parent, name, directory_flags(), Mode::empty()) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(Errno::NOTDIR) => {
+            let stat = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|e| access_error("registry directory", e))?;
+            if fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::Symlink {
+                return Err(RegistryError::InvalidRecord("registry directory"));
+            }
+            Ok(None)
+        }
+        Err(e) => Err(access_error("registry directory", e)),
+    }
+}
+
+fn release_records(skill: &OwnedFd, name: &str) -> Result<Vec<Value>, RegistryError> {
+    let versions = directory_at(skill, "versions", "versions")?;
+    let entries = fs::Dir::read_from(&versions).map_err(|e| access_error("versions", e))?;
+    let mut records = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| access_error("version", e))?;
+        let component = entry.file_name();
+        if component.to_bytes().starts_with(b".") {
+            continue;
+        }
+        let Some(candidate) = optional_directory_at(&versions, component)? else {
+            continue;
+        };
+        let record = match object_at(&candidate, "release.json") {
+            Ok(record) => record,
+            Err(RegistryError::NotFound(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        let version = component
+            .to_str()
+            .map_err(|_| RegistryError::InvalidRecord("version"))?;
+        if record.get("name").and_then(Value::as_str) != Some(name)
+            || record.get("version").and_then(Value::as_str) != Some(version)
+        {
+            return Err(RegistryError::InvalidRecord("release.json"));
+        }
+        records.push(record);
+    }
+    Ok(records)
 }
 
 fn verified_tree(
@@ -239,9 +291,8 @@ impl Registry {
         })
     }
 
-    /// Match Python's default selection on ordinary ASCII-version registries:
-    /// prefer the highest reviewed stable version, falling back to prereleases.
-    /// A directory without a release record does not participate.
+    /// Match Python's latest reviewed stable or prerelease selection, including
+    /// existing recorded version spellings. New release syntax stays strict.
     pub fn latest_reviewed(&self, name: &str) -> Result<Value, RegistryError> {
         if !valid_name(name) {
             return Err(RegistryError::InvalidName);
@@ -249,56 +300,52 @@ impl Registry {
         self.with_read_lock(|root| {
             let skills = directory_at(root, "skills", "skills")?;
             let skill = directory_at(&skills, name, "skill")?;
-            let versions = directory_at(&skill, "versions", "versions")?;
-            let entries = fs::Dir::read_from(&versions).map_err(|e| access_error("versions", e))?;
-            let mut best: Option<((bool, crate::version::Version), Value)> = None;
-            for entry in entries {
-                let entry = entry.map_err(|e| access_error("versions", e))?;
+            let releases = release_records(&skill, name)?;
+            let ordered =
+                crate::catalog::order_releases(&releases).map_err(RegistryError::Catalog)?;
+            ordered
+                .latest_reviewed()
+                .cloned()
+                .ok_or(RegistryError::NoReviewedRelease)
+        })
+    }
+
+    /// Project the local catalog without creating a cache or changing state.
+    pub fn list_skills(
+        &self,
+        query: Option<&str>,
+        include_unreviewed: bool,
+    ) -> Result<Vec<Value>, RegistryError> {
+        self.with_read_lock(|root| {
+            let skills = match directory_at(root, "skills", "skills") {
+                Ok(dir) => dir,
+                Err(RegistryError::NotFound(_)) => return Ok(Vec::new()),
+                Err(err) => return Err(err),
+            };
+            let mut store = Vec::new();
+            for entry in fs::Dir::read_from(&skills).map_err(|e| access_error("skills", e))? {
+                let entry = entry.map_err(|e| access_error("skill", e))?;
                 let component = entry.file_name();
                 if component.to_bytes().starts_with(b".") {
                     continue;
                 }
-                let candidate =
-                    match fs::openat(&versions, component, directory_flags(), Mode::empty()) {
-                        Ok(dir) => dir,
-                        Err(Errno::NOTDIR) => {
-                            let stat = fs::statat(&versions, component, AtFlags::SYMLINK_NOFOLLOW)
-                                .map_err(|e| access_error("version", e))?;
-                            if fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::Symlink {
-                                return Err(RegistryError::InvalidRecord("version"));
-                            }
-                            continue;
-                        }
-                        Err(e) => return Err(access_error("version", e)),
-                    };
-                let record = match object_at(&candidate, "release.json") {
-                    Ok(record) => record,
-                    Err(RegistryError::NotFound(_)) => continue,
-                    Err(e) => return Err(e),
+                let Some(skill) = optional_directory_at(&skills, component)? else {
+                    continue;
                 };
-                let version = component
-                    .to_str()
-                    .map_err(|_| RegistryError::InvalidRecord("version"))?;
-                if record.get("name").and_then(Value::as_str) != Some(name)
-                    || record.get("version").and_then(Value::as_str) != Some(version)
-                {
-                    return Err(RegistryError::InvalidRecord("release.json"));
+                let name = component.to_str().map_err(|_| RegistryError::InvalidName)?;
+                if !valid_name(name) {
+                    return Err(RegistryError::InvalidName);
                 }
-                let parsed = crate::version::Version::parse(version)
-                    .map_err(|_| RegistryError::InvalidVersion)?;
-                match record.get("status").and_then(Value::as_str) {
-                    Some("reviewed") => {
-                        let key = (!parsed.is_prerelease(), parsed);
-                        if best.as_ref().is_none_or(|(other, _)| key > *other) {
-                            best = Some((key, record));
-                        }
-                    }
-                    Some("pending" | "withdrawn") => {}
-                    _ => return Err(RegistryError::InvalidRecord("release.json")),
-                }
+                store.push((name.to_owned(), release_records(&skill, name)?));
             }
-            best.map(|(_, record)| record)
-                .ok_or(RegistryError::NoReviewedRelease)
+            crate::catalog::list_skills(
+                store
+                    .iter()
+                    .map(|(name, records)| (name.as_str(), records.as_slice())),
+                query,
+                include_unreviewed,
+            )
+            .map_err(RegistryError::Catalog)
         })
     }
 
@@ -365,11 +412,12 @@ mod tests {
     }
 
     #[test]
-    fn accepts_canonical_versions_without_machine_integer_limit() {
+    fn accepts_recorded_versions_without_broadening_new_version_admission() {
         assert!(valid_version("184467440737095516161.0.1"));
         assert!(valid_version("0.1.2-alpha.-.x"));
         assert!(!valid_version("01.2.3"));
         assert!(!valid_version("1.2.3-rc.01"));
-        assert!(!valid_version("1.2.3\n"));
+        assert!(valid_version("1.2.3\n"));
+        assert!(crate::version::Version::parse("1.2.3\n").is_err());
     }
 }

@@ -282,7 +282,7 @@ fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value,
         "int" => integer(&text),
         "float" => {
             // Python's allow_nan=False rejects all non-finite Core spellings.
-            let parsed = text.parse::<f64>().map_err(|_| ())?;
+            let parsed = crate::frontmatter::parse_float(&text).ok_or(())?;
             serde_json::Number::from_f64(parsed)
                 .map(Value::Number)
                 .ok_or(())
@@ -675,6 +675,27 @@ mod tests {
         assert!(integer("-9223372036854775809").is_err());
         assert!(integer("1__000").is_err());
         assert!(integer("0x__ff").is_err());
+    }
+
+    #[test]
+    fn core_tagged_float_uses_python_constructor_but_rejects_non_finite_json() {
+        let tag = Tag {
+            handle: YAML_TAG.into(),
+            suffix: "float".into(),
+        };
+        let tagged = |s: &str| scalar(s.into(), TScalarStyle::SingleQuoted, Some(&tag));
+        assert_eq!(tagged(" 1_250.5 ").unwrap(), json!(1250.5));
+        assert_eq!(tagged("-0:12.5").unwrap(), json!(-12.5));
+        assert_eq!(
+            tagged("-0.0").unwrap().as_f64().unwrap().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert!(tagged(".inf").is_err());
+        assert!(tagged(".nan").is_err());
+        assert_eq!(
+            scalar("0:12.5".into(), TScalarStyle::Plain, None).unwrap(),
+            json!("0:12.5")
+        );
     }
 
     #[test]

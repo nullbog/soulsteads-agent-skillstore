@@ -98,6 +98,7 @@ async def http(url, token, store, reviewed):
                                          if line.startswith("data:")))
             else:
                 packet = r.json()
+            assert "result" in packet, packet
             return packet["result"]
 
         discovery = await modern("server/discover")
@@ -112,6 +113,9 @@ async def http(url, token, store, reviewed):
             "unsigned_max": 18446744073709551615,
             "quoted_above": "18446744073709551616",
             "plain_separator": "1_000",
+            "tagged_float": 1250.5,
+            "tagged_duration": -12.5,
+            "plain_duration": "0:12.5",
         }
         assert (await modern("skills/get", uri=uri))["skill"] == expected_skill
         assert (await modern("skills/list"))["skills"] == mcp_skills.call(store, "skills/list", {})["skills"]
@@ -142,6 +146,9 @@ def main():
                             b"  unsigned_max: 18446744073709551615\n"
                             b"  quoted_above: '18446744073709551616'\n"
                             b"  plain_separator: 1_000\n"
+                            b"  tagged_float: !!float ' 1_250.5 '\n"
+                            b"  tagged_duration: !!float '-0:12.5'\n"
+                            b"  plain_duration: 0:12.5\n"
                             b"---\nBody\n", False),
                  "assets/example.wasm": (b"\x00asm\x01\x00\x00\x00", False)}
         store.submit(package.pack(skill), "1.0.0", make_actor("author"))

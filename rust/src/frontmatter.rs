@@ -316,17 +316,29 @@ fn parse_int(s: &str) -> Option<BigInt> {
     };
     Some(if negative { -number } else { number })
 }
-fn parse_float(s: &str) -> Option<f64> {
+// Both the legacy package loader and the Core MCP loader use PyYAML's
+// float constructor. They differ only in when they infer a float tag.
+pub(crate) fn parse_float(s: &str) -> Option<f64> {
     let raw = s.replace('_', "").to_ascii_lowercase();
-    let sign = if raw.starts_with('-') { -1.0 } else { 1.0 };
-    let value = raw.trim_start_matches(['+', '-']);
+    let (sign, value) = if let Some(value) = raw.strip_prefix('-') {
+        (-1.0, value)
+    } else {
+        (1.0, raw.strip_prefix('+').unwrap_or(&raw))
+    };
     let number = match value {
         ".inf" => f64::INFINITY,
         ".nan" => f64::NAN,
-        v if v.contains(':') => v.split(':').try_fold(0.0, |out, part| {
-            Some(out * 60.0 + part.parse::<f64>().ok()?)
-        })?,
-        v => v.parse().ok()?,
+        v if v.contains(':') => {
+            let mut base = 1.0;
+            let mut total = 0.0;
+            // Match Python's addition order to preserve its rounding.
+            for part in v.rsplit(':') {
+                total += part.trim().parse::<f64>().ok()? * base;
+                base *= 60.0;
+            }
+            total
+        }
+        v => v.trim().parse().ok()?,
     };
     Some(number * sign)
 }

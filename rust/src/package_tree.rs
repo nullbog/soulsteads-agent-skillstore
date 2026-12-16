@@ -113,7 +113,13 @@ impl Scan {
                             "directory changed while opening: {relative}"
                         )));
                     }
+                    let before = self.files.len();
                     self.walk(&dir, &relative, depth + 1)?;
+                    if self.exact && self.files.len() == before {
+                        return Err(reject(format!(
+                            "stage has an unregistered empty directory: {relative}"
+                        )));
+                    }
                 }
                 FileType::RegularFile if !self.exact && name.ends_with(".pyc") => {}
                 FileType::RegularFile => {

@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+#[cfg(target_os = "linux")]
+pub mod audit_log;
 pub mod diff;
 mod frontmatter;
 #[cfg(target_os = "linux")]
@@ -10,6 +12,7 @@ pub mod package;
 #[cfg(target_os = "linux")]
 pub mod package_stage;
 pub mod package_tree;
+pub mod recorded_version;
 pub mod registry;
 #[cfg(target_os = "linux")]
 pub mod submission;

@@ -7,7 +7,7 @@ second Skillstore service.
 ## Parity coverage
 
 The port currently covers in-memory package interchange, file manifests and tree
-digests, strict sorting of new release versions, and integer-only audit event
+digests, strict sorting of new release versions, an isolated legacy ordering key, and integer-only audit event
 hashes (not journal I/O). Rust can also read an exact or latest reviewed release from a
 Python-created local registry without modifying it. Rust reads regular skill
 directories and exports archived packages only after checking their recorded
@@ -39,9 +39,10 @@ transactions. Fresh initialization is Linux-only and requires an unused path
 under an existing user-owned parent. It refuses to replace or adopt existing
 paths. A Linux-only staging helper can write private, unpublished package trees.
 The experimental Linux admission path stages a pending package and writes its
-Python-compatible journal without replacing a prior transaction. Only Python
-can replay that journal, append its audit receipt, and publish the release in
-this slice. Do not use the internal qualification driver on production stores. Use disposable
+Python-compatible journal without replacing a prior transaction. Rust and Python can replay the tested closed submit
+intents, append the audit receipt once, and publish the pending release. Rust
+does not recover legacy metadata journals, and native review and rollback
+are not implemented. Do not use the internal qualification driver on production stores. Use disposable
 copies for cross-implementation tests.
 Before removing Python, prove that the complete workflows work on supported
 platforms and verify a clean rollback using data the Rust build wrote.

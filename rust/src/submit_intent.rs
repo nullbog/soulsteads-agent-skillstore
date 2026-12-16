@@ -129,6 +129,27 @@ impl SubmissionIntent {
         Ok(raw)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn version(&self) -> &str {
+        &self.release_version
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn event_id(&self) -> &str {
+        &self.event_id
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn stage(&self) -> &str {
+        &self.stage
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn identity(&self) -> [u64; 2] {
+        self.stage_identity
+    }
+
     pub fn verify_metadata(&self, metadata: &[u8]) -> Result<(), IntentError> {
         if metadata.len() as u64 != self.metadata_bytes || hash(metadata) != self.metadata_sha256 {
             return Err(IntentError::MetadataMismatch);

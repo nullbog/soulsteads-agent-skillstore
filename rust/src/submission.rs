@@ -40,6 +40,7 @@ pub enum PrepareError {
     Stage(crate::package_stage::StageError),
     ReadStage(crate::package_tree::TreeError),
     Intent(crate::submit_intent::IntentError),
+    Audit(crate::audit_log::AuditLogError),
     Json(serde_json::Error),
 }
 
@@ -54,6 +55,7 @@ impl fmt::Display for PrepareError {
             Self::Stage(err) => fmt::Display::fmt(err, f),
             Self::ReadStage(err) => fmt::Display::fmt(err, f),
             Self::Intent(err) => fmt::Display::fmt(err, f),
+            Self::Audit(err) => fmt::Display::fmt(err, f),
             Self::Json(err) => fmt::Display::fmt(err, f),
         }
     }
@@ -309,4 +311,289 @@ pub fn prepare(
     .map_err(phase("admit the submission intent without replacement"))?;
     fs::fsync(&root).map_err(|e| PrepareError::PublishedButNotSynced(e.into()))?;
     Ok(release)
+}
+
+fn require_stage_at(
+    parent: &impl AsFd,
+    name: &str,
+    identity: [u64; 2],
+) -> Result<(), PrepareError> {
+    let st = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(phase("check publication directory identity"))?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::Directory
+        || [st.st_dev, st.st_ino] != identity
+    {
+        return Err(PrepareError::Refused(
+            "submission directory identity does not match the journal",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_recovery_directory(
+    parent: &impl AsFd,
+    name: &str,
+    intent: &SubmissionIntent,
+    store_id: &str,
+) -> Result<Value, PrepareError> {
+    require_stage_at(parent, name, intent.identity())?;
+    let dir =
+        open_dir(parent, name).map_err(phase("open submission directory for verification"))?;
+    let stat = fs::fstat(&dir).map_err(phase("inspect open submission directory"))?;
+    if [stat.st_dev, stat.st_ino] != intent.identity() {
+        return Err(PrepareError::Refused(
+            "open submission directory does not match its journal",
+        ));
+    }
+    let mut count = 0;
+    for entry in fs::Dir::read_from(&dir).map_err(phase("list submission directory"))? {
+        let entry = entry.map_err(phase("read submission entry"))?;
+        match entry.file_name().to_bytes() {
+            b"." | b".." => {}
+            b"package" | b"release.json" => count += 1,
+            _ => {
+                return Err(PrepareError::Refused(
+                    "submission stage has an unexpected inventory",
+                ))
+            }
+        }
+    }
+    if count != 2 {
+        return Err(PrepareError::Refused(
+            "submission stage is missing metadata or its package",
+        ));
+    }
+    let raw = read_bounded(private_regular(&dir, "release.json")?, MAX_METADATA)?;
+    intent.verify_metadata(&raw).map_err(PrepareError::Intent)?;
+    let record = crate::audit_log::strict_json(&raw).map_err(PrepareError::Json)?;
+    if record["name"].as_str() != Some(intent.name())
+        || record["version"].as_str() != Some(intent.version())
+        || record["status"] != "pending"
+        || !record["review"].is_null()
+        || !record["withdrawal"].is_null()
+        || record["provenance"]["store_id"].as_str() != Some(store_id)
+        || record["provenance"]["origin"] != json!({"type": "submission"})
+        || record["provenance"].get("source").is_none()
+    {
+        return Err(PrepareError::Refused(
+            "submission metadata disagrees with its journal or store",
+        ));
+    }
+    let pack = open_dir(&dir, "package").map_err(phase("open package for verification"))?;
+    let files = read_exact_tree_at(pack).map_err(PrepareError::ReadStage)?;
+    let inventory = serde_json::to_value(manifest(&files)).map_err(PrepareError::Json)?;
+    if record["files"] != inventory || record["digest"].as_str() != Some(&tree_digest(&files)) {
+        return Err(PrepareError::Refused(
+            "submission package does not match the recorded inventory and digest",
+        ));
+    }
+    let report = validation::validate(
+        files.iter().map(|(path, file)| (path.as_str(), file)),
+        Some(intent.name()),
+    );
+    if !report.ok {
+        return Err(PrepareError::InvalidPackage(Box::new(report)));
+    }
+    require_stage_at(parent, name, intent.identity())?;
+    Ok(record)
+}
+
+fn open_or_create_dir(
+    parent: &impl AsFd,
+    name: &str,
+    create: bool,
+) -> Result<Option<OwnedFd>, PrepareError> {
+    match open_dir(parent, name) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(Errno::NOENT) if !create => Ok(None),
+        Err(Errno::NOENT) => {
+            match fs::mkdirat(parent, name, PRIVATE_DIR) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(err) => return Err(phase("create version parent directory")(err)),
+            };
+            let dir = open_dir(parent, name).map_err(phase("open version parent directory"))?;
+            fs::fsync(&dir).map_err(phase("sync version parent directory"))?;
+            fs::fsync(parent).map_err(phase("sync version parent entry"))?;
+            Ok(Some(dir))
+        }
+        Err(err) => Err(phase("open version parent directory")(err)),
+    }
+}
+
+fn versions_at(
+    root: &impl AsFd,
+    name: &str,
+    create: bool,
+) -> Result<Option<OwnedFd>, PrepareError> {
+    let skills = open_dir(root, "skills").map_err(phase("open registry skills"))?;
+    let Some(skill) = open_or_create_dir(&skills, name, create)? else {
+        return Ok(None);
+    };
+    open_or_create_dir(&skill, "versions", create)
+}
+
+fn directory_exists(parent: &impl AsFd, name: &str) -> Result<bool, PrepareError> {
+    match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::Directory => Ok(true),
+        Ok(_) => Err(PrepareError::Refused(
+            "submission stage or destination is not a directory",
+        )),
+        Err(Errno::NOENT) => Ok(false),
+        Err(err) => Err(phase("inspect stage or destination")(err)),
+    }
+}
+
+fn journal_bytes(root: &impl AsFd) -> Result<Option<Vec<u8>>, PrepareError> {
+    match fs::statat(root, JOURNAL, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => Ok(None),
+        Err(err) => Err(phase("inspect the submission journal")(err)),
+        Ok(_) => {
+            let fd = private_regular(root, JOURNAL)?;
+            let file = File::from(fd);
+            let mut raw = Vec::new();
+            (&file)
+                .take((crate::submit_intent::MAX_JOURNAL_BYTES + 1) as u64)
+                .read_to_end(&mut raw)
+                .map_err(|e| PrepareError::Io("read submission journal", e))?;
+            if raw.len() > crate::submit_intent::MAX_JOURNAL_BYTES {
+                return Err(PrepareError::Refused(
+                    "submission journal exceeds its limit",
+                ));
+            }
+            let same = private_regular(root, JOURNAL)?;
+            let a = fs::fstat(&file).map_err(phase("inspect journal snapshot"))?;
+            let b = fs::fstat(&same).map_err(phase("confirm journal snapshot"))?;
+            if a.st_dev != b.st_dev
+                || a.st_ino != b.st_ino
+                || a.st_size != b.st_size
+                || b.st_size != raw.len() as i64
+            {
+                return Err(PrepareError::Refused(
+                    "submission journal changed during replay",
+                ));
+            }
+            fs::fsync(&file).map_err(phase("sync submission journal"))?;
+            fs::fsync(root).map_err(phase("sync durable journal name"))?;
+            Ok(Some(raw))
+        }
+    }
+}
+
+fn receipt(intent: &SubmissionIntent, release: &Value) -> Value {
+    json!({
+        "event_id": intent.event_id(),
+        "actor": release["provenance"]["submitted_by"],
+        "action": "version.submitted",
+        "subject": format!("{}@{}", intent.name(), intent.version()),
+        "details": {"digest": release["digest"], "source": release["provenance"]["source"]},
+    })
+}
+
+/// Recover only the closed submit-intent subset, under a compatible exclusive
+/// lock. Legacy metadata transactions or unsupported inputs remain in place
+/// for Python. This internal qualification API is not a public startup hook.
+pub fn recover(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareError> {
+    let root = fs::open(root_path.as_ref(), directory_flags(), Mode::empty())
+        .map_err(phase("open registry root for recovery"))?;
+    let uid = rustix::process::geteuid().as_raw();
+    let st = fs::fstat(&root).map_err(phase("inspect registry root"))?;
+    if uid == 0 || st.st_uid != uid || st.st_mode & 0o022 != 0 {
+        return Err(PrepareError::Refused(
+            "registry root must be owned by the non-root caller and not writable by others",
+        ));
+    }
+    let lock = private_regular(&root, ".lock")?;
+    fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)
+        .map_err(phase("acquire the registry recovery lock"))?;
+    let Some(raw) = journal_bytes(&root)? else {
+        return Ok(None);
+    };
+    let intent = SubmissionIntent::decode(&raw).map_err(PrepareError::Intent)?;
+    let config = crate::audit_log::strict_json(&read_bounded(
+        private_regular(&root, "store.json")?,
+        MAX_CONFIG,
+    )?)
+    .map_err(PrepareError::Json)?;
+    let id = config["store_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or(PrepareError::Refused("registry metadata has no store id"))?;
+    if config["format"].as_u64() != Some(1) {
+        return Err(PrepareError::Refused(
+            "unsupported registry configuration format",
+        ));
+    }
+    let staged = directory_exists(&root, intent.stage())?;
+    let existing_parent = versions_at(&root, intent.name(), false)?;
+    let published = match &existing_parent {
+        Some(parent) => directory_exists(parent, intent.version())?,
+        None => false,
+    };
+    let parent = match (staged, published) {
+        (true, true) => {
+            return Err(PrepareError::Refused(
+                "submission recovery found both its stage and immutable destination",
+            ))
+        }
+        (false, false) => {
+            return Err(PrepareError::Refused(
+                "submission recovery found neither stage nor destination",
+            ))
+        }
+        (false, true) => {
+            let parent =
+                existing_parent.ok_or(PrepareError::Refused("publication parent disappeared"))?;
+            let record = validate_recovery_directory(&parent, intent.version(), &intent, id)?;
+            crate::audit_log::ensure_submission_audit(
+                &root,
+                &receipt(&intent, &record),
+                false,
+                &timestamp(),
+            )
+            .map_err(PrepareError::Audit)?;
+            parent
+        }
+        (true, false) => {
+            let record = validate_recovery_directory(&root, intent.stage(), &intent, id)?;
+            crate::audit_log::ensure_submission_audit(
+                &root,
+                &receipt(&intent, &record),
+                true,
+                &timestamp(),
+            )
+            .map_err(PrepareError::Audit)?;
+            let parent = versions_at(&root, intent.name(), true)?
+                .ok_or(PrepareError::Refused("publication parent disappeared"))?;
+            validate_recovery_directory(&root, intent.stage(), &intent, id)?;
+            reject_existing(
+                &parent,
+                intent.version(),
+                "release already exists; versions are immutable",
+            )?;
+            let directory_only = format!("{}/", intent.stage());
+            fs::renameat_with(
+                &root,
+                directory_only.as_str(),
+                &parent,
+                intent.version(),
+                RenameFlags::NOREPLACE,
+            )
+            .map_err(phase("publish the staged release without replacement"))?;
+            parent
+        }
+    };
+    // A cross-directory rename changes both parents. Keep the journal through
+    // both syncs and a second verification of the published content/identity.
+    fs::fsync(&root).map_err(phase("sync published release source"))?;
+    fs::fsync(&parent).map_err(phase("sync published release destination"))?;
+    let release = validate_recovery_directory(&parent, intent.version(), &intent, id)?;
+    if journal_bytes(&root)?.as_deref() != Some(raw.as_slice()) {
+        return Err(PrepareError::Refused(
+            "submission journal changed before completion",
+        ));
+    }
+    fs::unlinkat(&root, JOURNAL, AtFlags::empty())
+        .map_err(phase("clear verified submission journal"))?;
+    fs::fsync(&root).map_err(phase("sync cleared submission journal"))?;
+    Ok(Some(release))
 }

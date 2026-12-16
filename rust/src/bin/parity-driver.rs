@@ -79,6 +79,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 skillstore_port::submission::prepare(registry, &archive, version, actor)?
             );
         }
+        #[cfg(target_os = "linux")]
+        [cmd, registry] if cmd == "recover-submit-fixture" => {
+            println!("{}", json!(skillstore_port::submission::recover(registry)?));
+        }
         [cmd, name, version, event_id, dev, ino, metadata] if cmd == "make-submit-intent" => {
             use skillstore_port::submit_intent::SubmissionIntent;
             let metadata = read_archive(Path::new(metadata))?;
@@ -139,6 +143,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         [cmd] if cmd == "audit-hash" => {
             let entry: Value = serde_json::from_reader(std::io::stdin().lock())?;
             println!("{}", audit::entry_hash(&entry)?);
+        }
+        [cmd] if cmd == "recorded-versions" => {
+            use skillstore_port::recorded_version::RecordedVersion;
+            let versions: Vec<String> = serde_json::from_reader(std::io::stdin().lock())?;
+            let mut accepted = Vec::new();
+            let mut rejected = Vec::new();
+            for v in versions {
+                match RecordedVersion::parse(&v) {
+                    Ok(key) => accepted.push((key, v)),
+                    Err(_) => rejected.push(v),
+                }
+            }
+            accepted.sort_by(|a, b| a.0.cmp(&b.0));
+            let accepted: Vec<Value> = accepted
+                .into_iter()
+                .map(|(key, version)| json!([version, key.is_prerelease()]))
+                .collect();
+            println!("{}", json!({"accepted": accepted, "rejected": rejected}));
         }
         [cmd] if cmd == "versions" => {
             let versions: Vec<String> = serde_json::from_reader(std::io::stdin().lock())?;

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
+import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
@@ -109,6 +110,79 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
         registry.withdraw("demo", "1.0.0", make_actor("reviewer"), "Withdrawn fixture")
         assert_same_release()
+
+
+def rust_submit_recovery_parity(driver: Path) -> None:
+    files = {"SKILL.md": (b"---\nname: demo\ndescription: Native recovery fixture\n---\nBody\n", False)}
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-replay-") as temp:
+        base = Path(temp)
+        archive = base / "archive.tar.gz"
+        archive.write_bytes(package.pack(files))
+        original_sync = LocalStore._sync_submission_root
+        original_open_parent = LocalStore._open_version_parent
+
+        for boundary in ("journal", "receipt", "publish-source", "rust-admission"):
+            root = base / boundary
+            registry = LocalStore.init(root, ["reviewer"])
+
+            def intercept_sync(store, phase):
+                if boundary == phase:
+                    raise OSError("fixture interrupted before parent sync")
+                return original_sync(store, phase)
+
+            def intercept_parent(store, journal, create):
+                if boundary == "receipt" and create:
+                    raise OSError("fixture interrupted after the durable audit receipt")
+                return original_open_parent(store, journal, create)
+
+            if boundary == "rust-admission":
+                call(driver, "prepare-submit-fixture", str(root), str(archive), "1.0.0", "Zoë")
+            else:
+                try:
+                    with patch.object(LocalStore, "_sync_submission_root", intercept_sync), patch.object(
+                        LocalStore, "_open_version_parent", intercept_parent,
+                    ):
+                        registry.submit(archive.read_bytes(), "1.0.0", make_actor("Zoë"), {
+                            "uri": "https://example.org/skills.git", "revision": "synthetic-fixture",
+                        })
+                except OSError as error:
+                    assert "fixture interrupted" in str(error)
+                else:
+                    raise AssertionError(f"submission did not stop at {boundary}")
+            journal_path = root / ".transaction.json"
+            event = json.loads(journal_path.read_bytes())["event_id"]
+            record = json.loads(call(driver, "recover-submit-fixture", str(root)))
+            assert record["status"] == "pending"
+            assert not journal_path.exists() and not list(root.glob(".submit-*"))
+            assert json.loads(call(driver, "recover-submit-fixture", str(root))) is None
+            py = LocalStore(root)
+            assert py.release("demo", "1.0.0") == record and py.verify()["ok"]
+            audit = py.audit(limit=0)
+            assert sum(item["event_id"] == event for item in audit) == 1
+            py.review("demo", "1.0.0", "approve", make_actor("reviewer"), "Fixture")
+            target = base / f"installed-{boundary}"
+            Installation(target).install(py, "demo", "1.0.0")
+            assert package.read_tree(target / "demo") == files
+
+        # A mere destination without the receipt is not evidence of a commit.
+        root = base / "no-receipt"
+        LocalStore.init(root, ["reviewer"])
+        call(driver, "prepare-submit-fixture", str(root), str(archive), "1.0.0", "Zoë")
+        journal = root / ".transaction.json"
+        raw = journal.read_bytes()
+        receipt = root / "audit.jsonl"
+        before_audit = receipt.read_bytes()
+        stage = root / json.loads(raw)["stage"]
+        versions = root / "skills/demo/versions"
+        versions.mkdir(parents=True)
+        stage.rename(versions / "1.0.0")
+        failed = subprocess.run(
+            [str(driver), "recover-submit-fixture", str(root)], text=True,
+            capture_output=True, timeout=30,
+        )
+        assert failed.returncode != 0 and not failed.stdout
+        assert "published submission has no durable matching audit event" in failed.stderr
+        assert receipt.read_bytes() == before_audit and journal.read_bytes() == raw
 
 
 def rust_prepared_python_recovery(driver: Path) -> None:
@@ -540,6 +614,29 @@ def fresh_registry_parity(driver: Path) -> None:
         assert reread == registry.release("demo", "1.0.0")
 
 
+def recorded_version_parity(driver: Path) -> None:
+    suffixes = ["1" + chr(c) + ".0.0" for c in range(128, 0x110000)
+                if unicodedata.category(chr(c)) == "Nd"]
+    inputs = ["2.0.0", "1.0.0\n", "1.0.0-rc.10", "1.0.0-rc.2", "1.0.0",
+              "٠.0.0", "1.0.٠", "1.0.0-١", "1.0.0-01", "1.0.0\r\n",
+              "01.0.0", "1.0.0+build", "10.0.0", *suffixes]
+    accepted, rejected = [], []
+    for version in inputs:
+        try:
+            key = package.parse_version(version, recorded=True)
+        except UsageError:
+            rejected.append(version)
+        else:
+            accepted.append((key, version))
+    accepted.sort(key=lambda result: result[0])
+    expected = {
+        "accepted": [[version, package.is_prerelease(version, recorded=True)] for _, version in accepted],
+        "rejected": rejected,
+    }
+    actual = json.loads(call(driver, "recorded-versions", input_text=json.dumps(inputs)))
+    assert actual == expected, "recorded syntax or semantic ordering differs"
+
+
 def strict_version_parity(driver: Path) -> None:
     versions = [
         "2.0.0", "1.0.0", "1.0.0-rc.10", "1.0.0-alpha", "1.0.0-rc.2",
@@ -596,11 +693,15 @@ def main() -> None:
     driver = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_DRIVER
     package_round_trip(driver)
     print("PASS: Python and Rust package trees, modes, digests, and Rust repeatability")
+    recorded_version_parity(driver)
+    print("PASS: Rust recorded-version ordering matches the Python Unicode decimal oracle")
     strict_version_parity(driver)
     print("PASS: Python and Rust strict version acceptance, rejection, and ordering")
     audit_hash_parity(driver)
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
     if sys.platform.startswith("linux") and os.geteuid() != 0:
+        rust_submit_recovery_parity(driver)
+        print("PASS: Rust replays closed Python and Rust submit intents without duplicate audit receipts")
         rust_prepared_python_recovery(driver)
         print("PASS: Python replays, approves, and installs a real Rust-prepared submission")
         package_stage_parity(driver)

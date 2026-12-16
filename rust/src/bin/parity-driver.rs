@@ -68,6 +68,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             let registry = skillstore_port::registry::Registry::open(path)?;
             println!("{}", registry.release(name, version)?);
         }
+        [cmd, input, expected @ ..] if cmd == "validate-package" && expected.len() <= 1 => {
+            let archive = read_archive(Path::new(input))?;
+            let report = skillstore_port::validation::validate_archive(
+                &archive,
+                expected.first().map(String::as_str),
+            )?;
+            println!("{}", serde_json::to_string(&report)?);
+        }
         [cmd, input] if cmd == "inspect-package" => {
             let tree = package::unpack(&read_archive(Path::new(input))?)?;
             println!(

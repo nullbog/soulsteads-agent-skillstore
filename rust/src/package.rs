@@ -128,6 +128,10 @@ pub fn pack(files: &Tree) -> Result<Vec<u8>, PackageError> {
 
 /// Decode to owned bytes without extracting anything to the filesystem.
 pub fn unpack(data: &[u8]) -> Result<Tree, PackageError> {
+    Ok(unpack_ordered(data)?.0)
+}
+
+pub(crate) fn unpack_ordered(data: &[u8]) -> Result<(Tree, Vec<String>), PackageError> {
     let mut raw = Vec::new();
     GzDecoder::new(data)
         .take(MAX_TAR_BYTES as u64 + 1)
@@ -142,6 +146,7 @@ pub fn unpack(data: &[u8]) -> Result<Tree, PackageError> {
         ));
     }
     let mut files = Tree::new();
+    let mut order = Vec::new();
     let mut total = 0usize;
     let mut archive = tar::Archive::new(raw.as_slice());
     for entry in archive.entries().map_err(unreadable)? {
@@ -179,6 +184,7 @@ pub fn unpack(data: &[u8]) -> Result<Tree, PackageError> {
             ));
         }
         total += content.len();
+        order.push(path.clone());
         files.insert(
             path,
             File {
@@ -187,7 +193,7 @@ pub fn unpack(data: &[u8]) -> Result<Tree, PackageError> {
             },
         );
     }
-    Ok(files)
+    Ok((files, order))
 }
 
 #[cfg(test)]

@@ -109,6 +109,55 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
 
 
+def package_validation_parity(driver: Path) -> None:
+    fixed = b"---\nname: demo\ndescription: Fixture\n---\n# Instructions\n"
+    fixtures = [
+        ({"SKILL.md": (fixed, False)}, None),
+        ({"SKILL.md": (fixed, False)}, "some-other"),
+        ({"guide.md": (b"Not a Skillstore package.", True)}, None),
+        ({"SKILL.md": (b"Plain markdown", False)}, None),
+        ({"SKILL.md": (b"---\nname: demo\n", False)}, None),
+        ({"SKILL.md": (b"\xffnot utf8", False)}, None),
+        ({"SKILL.md": (b"---\n- foo\n---\nbody", False)}, None),
+        ({"SKILL.md": ("\ufeff---\r\nname: demo\r\ndescription: Café\r\n---\r\nStart.\r\n".encode(), False)}, None),
+        ({"SKILL.md": (b"---\nname: demo\ndescription: No\nlicense: 1\ncompatibility: false\nmetadata: []\nallowed-tools: {}\nextra-two: null\nextra-one: null\n---\n", False)}, None),
+        ({"SKILL.md": (b"---\nname: demo\ndescription: 'No'\nlicense: !!str false\nmetadata: {flag: true}\nallowed-tools: [one, 2, false]\n---\nSee [found](./notes//guide.md) and [missing](missing.md).\n[external](https://example.org/x) [mail](mailto:qa@example.org) [absolute](/root).", False),
+          "notes/guide.md": (b"Guide", False)},
+         None),
+        ({"SKILL.md": (fixed, False),
+          ".git/info": (b"reserved", False),
+          "aws-synthetic.txt": (b"AKIA" + b"0" * 16, False),
+          "key-synthetic.txt": (b"-----BEGIN SYNTHETIC PRIVATE KEY-----", False),
+          "ordinary-script": (b"no shebang", True)},
+         None),
+        ({"SKILL.md": (b"---\nfirst: &a {name: a, description: first}\nsecond: &b {name: b, description: second}\n<<: [*a, *b]\nname: first-definition\nname: demo\nmetadata: &m {self: *m}\n1: number\ntrue: overwrite-number\n---\nBody\n", False)}, None),
+        ({"SKILL.md": (b"---\nname: demo\ndescription: 1e3\nlicense: 012\ncompatibility: 2026-01-02\n---\nBody\n", False)}, None),
+        ({"SKILL.md": (fixed + b"x\n" * 501, False)}, None),
+    ]
+    with tempfile.TemporaryDirectory(prefix="skillstore-validation-parity-") as temp:
+        archive = Path(temp) / "package.tar.gz"
+        for tree, expected_name in fixtures:
+            archive.write_bytes(package.pack(tree))
+            # Archive order is observable in per-file warnings and errors.
+            expected = package.validate(package.unpack(archive.read_bytes()), expected_name)
+            flags = [expected_name] if expected_name is not None else []
+            actual = json.loads(call(driver, "validate-package", str(archive), *flags))
+            assert actual == expected, (tree.keys(), actual, expected)
+
+        for frontmatter in (
+            b"name: demo\ndescription: !unsafe fixture",
+            b"name: demo\ndescription: [unclosed",
+            b"name: demo\ndescription: fixture\na: &same one\nb: &same two",
+        ):
+            tree = {"SKILL.md": (b"---\n" + frontmatter + b"\n---\nBody", False)}
+            archive.write_bytes(package.pack(tree))
+            expected = package.validate(tree)
+            actual = json.loads(call(driver, "validate-package", str(archive)))
+            for report in (actual, expected):
+                assert not report["ok"] and report["name"] is None and "files" not in report
+                assert report["errors"][0].startswith("SKILL.md frontmatter is not valid YAML:")
+
+
 def package_diff_parity(driver: Path) -> None:
     rand = random.Random(834917)
     with tempfile.TemporaryDirectory(prefix="skillstore-rust-diff-") as temp:
@@ -406,6 +455,8 @@ def main() -> None:
     if sys.platform.startswith("linux") and os.geteuid() != 0:
         fresh_registry_parity(driver)
         print("PASS: Python verifies, reviews, and installs from a Rust-initialized registry")
+    package_validation_parity(driver)
+    print("PASS: Rust matches the Python package validation reports on tested fixtures")
     package_diff_parity(driver)
     print("PASS: Rust diff matches the Python registry and 70 archive comparisons")
     directory_and_download_parity(driver)

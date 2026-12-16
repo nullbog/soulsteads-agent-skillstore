@@ -3,9 +3,11 @@
 
 pub mod audit;
 pub mod diff;
+mod frontmatter;
 #[cfg(target_os = "linux")]
 pub mod init;
 pub mod package;
 pub mod package_tree;
 pub mod registry;
+pub mod validation;
 pub mod version;

@@ -6,23 +6,28 @@ second Skillstore service.
 
 ## Parity coverage
 
-This first slice covers in-memory package interchange, file manifests and tree
+The port currently covers in-memory package interchange, file manifests and tree
 digests, strict sorting of new release versions, and integer-only audit event
 hashes (not journal I/O). Rust can also read an exact or latest reviewed release from a
 Python-created local registry without modifying it. Rust reads regular skill
 directories and exports archived packages only after checking their recorded
 digest. Both versions are verified before comparing releases. The Rust diff
 matches the tested Python unified hunks, file modes, binary and newline markers.
-The tree reader currently supports UTF-8 paths with bounded traversal.
-On Linux, Rust can also
-initialize a new registry that Python then verifies and uses for submission,
+Validation checks the package files and YAML frontmatter against the Python
+reports in the fixture suite. The Rust reader limits YAML resources; explicit
+binary scalars, integers outside signed 128-bit range, some scalar key formats,
+and exact YAML parser errors are not yet fully compatible. It does not
+implement the separate MCP YAML projection. The tree reader supports UTF-8
+paths with bounded traversal.
+
+On Linux, Rust can also initialize a new registry that Python then verifies and uses for submission,
 review, and installation. Tree identity is based on
 sorted paths, modes and hashes, not the gzip compressor's bytes. The parity
 driver is internal and does not replace the Skillstore CLI.
 
 | Area | Required before switching |
 | --- | --- |
-| Package and versions | Match remaining TAR compatibility and limits, metadata, validation reports, additional edge cases, write-side filesystem I/O, legacy reads, and documented errors |
+| Package and versions | Match remaining TAR compatibility and limits, remaining YAML and validation behavior, write-side filesystem I/O, legacy reads, and documented errors |
 | Registry | Beyond exact and latest approved reads: public search, legacy reads, compatible writes and locks, review, proposals, import/export, and recovery |
 | Installed skills | Receipts, session holds and locks, preview, install/update, rollback and recovery |
 | Private skills | Tracking and Hermes backups, scoped private SQLite revision history, and release-ticket reconciliation |

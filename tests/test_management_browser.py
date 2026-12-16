@@ -150,24 +150,24 @@ def test_browser_review_and_withdraw(tmp_path):
                 page.set_default_timeout(5000)
                 page.goto(f'http://127.0.0.1:{server.server_port}/')
 
-                def pending(token):
+                def open_pending(token):
                     page.get_by_label('Skillstore access token').fill(token)
                     page.get_by_role('button', name='Connect', exact=True).click()
                     page.get_by_label('Include unreviewed').check()
                     page.get_by_role('button', name='Apply filters').click()
                     page.get_by_role('button', name='View skill').click()
-                    page.locator('summary', has_text='Approve release').click()
-                    return page.locator('details[open]')
+                    return page.locator('#detail-content')
 
-                form = pending(reader)
-                form.get_by_label('Confirm this registry change').check()
-                form.get_by_role('button', name='Approve release').click()
-                browser_api.expect(page.locator('#detail-status')).to_contain_text('Access denied')
+                reader_detail = open_pending(reader)
+                browser_api.expect(reader_detail.get_by_text('Read-only: only reviewers can decide this release.')).to_be_visible()
+                browser_api.expect(reader_detail.locator('summary', has_text='Approve release')).to_have_count(0)
                 assert store.release('sample-skill', '1.0.0')['status'] == 'pending'
                 page.get_by_role('button', name='Close', exact=True).click()
                 page.get_by_role('button', name='Disconnect').click()
 
-                form = pending(reviewer)
+                reviewer_detail = open_pending(reviewer)
+                reviewer_detail.locator('summary', has_text='Approve release').click()
+                form = reviewer_detail.locator('details[open]')
                 form.get_by_role('button', name='Approve release').click()
                 assert store.release('sample-skill', '1.0.0')['status'] == 'pending'
                 form.get_by_label('Confirm this registry change').check()
@@ -615,6 +615,74 @@ def test_browser_improvement_draft_requires_discard_confirmation(tmp_path):
                     assert not writes
                     page.close()
                 browser.close()
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_browser_review_controls_follow_registry_role(tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+
+    def bundle(text):
+        return pkg.pack({'SKILL.md': (
+            ('---\nname: sample-skill\ndescription: Role fixture.\n---\n# ' + text + '\n').encode(), False
+        )})
+
+    store.submit(bundle('baseline'), '1.0.0', make_actor('author'), {})
+    store.review('sample-skill', '1.0.0', 'approve', make_actor('reviewer'))
+    store.submit(bundle('candidate'), '2.0.0', make_actor('author'), {})
+    proposal = store.propose(bundle('proposed revision'), 'sample-skill', make_actor('author'), 'Suggestion')
+    tokens = [(False, add_token(store.root, 'reader')), (True, add_token(store.root, 'reviewer'))]
+    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with api.sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+                for width in (390, 1440):
+                    for reviewer, token in tokens:
+                        page = browser.new_page(viewport={'width': width, 'height': 844})
+                        page.set_default_timeout(5000)
+                        decisions = []
+
+                        def record(request):
+                            if request.url.endswith('/v1/rpc') and request.post_data_json.get('method') in {
+                                'decide_proposal', 'review'
+                            }:
+                                decisions.append(request)
+
+                        page.on('request', record)
+                        page.goto(f'http://127.0.0.1:{server.server_port}/')
+                        page.get_by_label('Skillstore access token').fill(token)
+                        page.get_by_role('button', name='Connect', exact=True).click()
+                        page.get_by_role('button', name='Proposals', exact=True).click()
+                        page.get_by_role('button', name='Review proposal' if reviewer else 'View proposal').click()
+                        dialog = page.locator('#detail')
+                        dialog.get_by_role('button', name='Show proposed changes').click()
+                        api.expect(dialog.locator('pre').last).to_contain_text('proposed revision')
+                        for label in ('Accept and publish proposal', 'Reject proposal'):
+                            api.expect(dialog.locator('summary', has_text=label)).to_have_count(int(reviewer))
+                        api.expect(dialog.get_by_text('Read-only: only reviewers can decide this proposal.')).to_have_count(
+                            int(not reviewer))
+                        dialog.get_by_role('button', name='Close', exact=True).click()
+                        page.get_by_role('button', name='Global catalog', exact=True).click()
+                        page.get_by_label('Include unreviewed').check()
+                        page.get_by_role('button', name='Apply filters').click()
+                        page.get_by_role('button', name='View skill').click()
+                        pending = dialog.locator('.release', has=page.get_by_role(
+                            'heading', name='2.0.0 · pending', exact=True))
+                        pending.get_by_role('button', name='Release details').click()
+                        api.expect(pending.locator('pre')).to_contain_text('2.0.0')
+                        for label in ('Approve release', 'Reject release'):
+                            api.expect(pending.locator('summary', has_text=label)).to_have_count(int(reviewer))
+                        api.expect(pending.get_by_text('Read-only: only reviewers can decide this release.')).to_have_count(
+                            int(not reviewer))
+                        assert not decisions
+                        page.close()
+                browser.close()
+            assert store.release('sample-skill', '2.0.0')['status'] == 'pending'
+            assert store.proposal(proposal['id'])['status'] == 'open'
         finally:
             server.shutdown()
             worker.join()

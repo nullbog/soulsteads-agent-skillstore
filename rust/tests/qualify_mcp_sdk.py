@@ -104,7 +104,7 @@ async def http(url, token, store, reviewed):
         discovery = await modern("server/discover")
         assert mcp_skills.EXTENSION in discovery["capabilities"]["extensions"]
         uri = "skill://versions/1.0.0/mcp-fixture/SKILL.md"
-        expected_skill = mcp_skills.call(store, "skills/get", {"uri": uri})["skill"]
+        expected_skill = json.loads(json.dumps(mcp_skills.call(store, "skills/get", {"uri": uri})["skill"]))
         assert expected_skill["frontmatter"]["metadata"] == {
             "decimal": 1000,
             "negative": -1000,
@@ -116,9 +116,11 @@ async def http(url, token, store, reviewed):
             "tagged_float": 1250.5,
             "tagged_duration": -12.5,
             "plain_duration": "0:12.5",
+            "ordered": [["first", 1], ["second", 2]],
+            "pairs": [["mode", "quick"], ["mode", "full"], [7, True]],
         }
         assert (await modern("skills/get", uri=uri))["skill"] == expected_skill
-        assert (await modern("skills/list"))["skills"] == mcp_skills.call(store, "skills/list", {})["skills"]
+        assert (await modern("skills/list"))["skills"] == json.loads(json.dumps(mcp_skills.call(store, "skills/list", {})["skills"]))
         expected = mcp_skills.call(store, "resources/list", {})["resources"]
         observed = (await modern("resources/list"))["resources"]
         assert observed == expected, (observed, expected)
@@ -158,6 +160,8 @@ def main():
                             b"  tagged_float: !!float ' 1_250.5 '\n"
                             b"  tagged_duration: !!float '-0:12.5'\n"
                             b"  plain_duration: 0:12.5\n"
+                            b"  ordered: !!omap [{first: 1}, {second: 2}]\n"
+                            b"  pairs: !!pairs [{mode: quick}, {mode: full}, {7: true}]\n"
                             b"---\nBody\n", False),
                  "assets/.json": (b'{"fixture":true}', False),
                  "assets/app.webmanifest": (b'{"name":"Fixture"}', False),

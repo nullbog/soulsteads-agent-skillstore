@@ -321,6 +321,29 @@ impl Core<'_> {
         self.budget = self.budget.checked_sub(amount).ok_or(())?;
         Ok(())
     }
+    fn pairs(&mut self, depth: usize) -> Result<Value, ()> {
+        let mut pairs = Vec::new();
+        loop {
+            match self.next()? {
+                Event::SequenceEnd => return Ok(Value::Array(pairs)),
+                Event::MappingStart(0, tag)
+                    if matches!(tag_name(tag.as_ref())?, None | Some("map")) => {}
+                _ => return Err(()),
+            }
+            self.spend(1)?;
+            let key = self.next()?;
+            let key = self.value(key, depth + 2)?;
+            let value = self.next()?;
+            let value = self.value(value, depth + 2)?;
+            if !matches!(self.next()?, Event::MappingEnd) {
+                return Err(());
+            }
+            // PyYAML's safe constructors preserve order and duplicates as
+            // pairs, which become arrays on the wire, not JSON objects.
+            pairs.push(Value::Array(vec![key, value]));
+        }
+    }
+
     fn value(&mut self, event: Event, depth: usize) -> Result<Value, ()> {
         if depth > 64 {
             return Err(());
@@ -335,6 +358,11 @@ impl Core<'_> {
             }
             Event::Scalar(value, style, anchor, tag) => {
                 (scalar(value, style, tag.as_ref())?, anchor)
+            }
+            Event::SequenceStart(anchor, tag)
+                if matches!(tag_name(tag.as_ref())?, Some("omap" | "pairs")) =>
+            {
+                (self.pairs(depth)?, anchor)
             }
             Event::SequenceStart(anchor, tag)
                 if matches!(tag_name(tag.as_ref())?, None | Some("seq")) =>
@@ -709,6 +737,23 @@ mod tests {
             scalar("0:12.5".into(), TScalarStyle::Plain, None).unwrap(),
             json!("0:12.5")
         );
+    }
+
+    #[test]
+    fn yaml_pairs_are_arrays_not_maps() {
+        let metadata =
+            |yaml: &str| core_frontmatter(format!("---\nmetadata: {yaml}\n---\n").as_bytes());
+        assert_eq!(
+            metadata("!!pairs [{a: 1}, {a: 2}, {3: true}]").unwrap(),
+            json!({"metadata":[["a",1],["a",2],[3,true]]})
+        );
+        assert_eq!(
+            metadata("!!omap [{z: 0}, {a: 1}]").unwrap(),
+            json!({"metadata":[["z",0],["a",1]]})
+        );
+        assert!(metadata("!!pairs [{a: 1, b: 2}]").is_err());
+        assert!(metadata("!!omap [text]").is_err());
+        assert!(metadata("{3: true}").is_err());
     }
 
     #[test]

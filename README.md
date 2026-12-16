@@ -112,7 +112,7 @@ filenames and `:` in package metadata.
 On Linux with a running systemd user manager and a free port 8765, run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service)
 ```
 
 This installs the checksum-verified release in your user data directory, creates
@@ -129,7 +129,7 @@ is not overwritten. Stop it with
 Run this in Bash; no checkout is needed:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
 ```
 
 The script verifies the

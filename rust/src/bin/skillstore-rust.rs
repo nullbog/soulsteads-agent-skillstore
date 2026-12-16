@@ -23,6 +23,7 @@ struct Failure {
     status: u8,
     message: String,
     report: Option<Value>,
+    current_revision: Option<i64>,
 }
 impl Failure {
     fn new(code: &'static str, status: u8, message: impl Into<String>) -> Self {
@@ -31,6 +32,7 @@ impl Failure {
             status,
             message: message.into(),
             report: None,
+            current_revision: None,
         }
     }
     fn usage(message: impl Into<String>) -> Self {
@@ -56,6 +58,9 @@ impl Failure {
         if let Some(report) = &self.report {
             value["report"] = report.clone();
         }
+        if let Some(revision) = self.current_revision {
+            value["current_revision"] = json!(revision);
+        }
         value
     }
 }
@@ -75,6 +80,15 @@ impl From<skillstore_port::remote_client::RemoteError> for Failure {
         };
         let mut result = Self::new(code, status, err.message);
         result.report = err.details.get("report").cloned();
+        // This field lets tracked clients refresh after a stale save. Only
+        // propagate the known typed detail, not arbitrary server error fields.
+        if code == "conflict" {
+            result.current_revision = err
+                .details
+                .get("current_revision")
+                .and_then(Value::as_i64)
+                .filter(|revision| *revision >= 0);
+        }
         result
     }
 }
@@ -296,7 +310,9 @@ fn parse_global(args: &[String]) -> Result<(Global, &str, &[String])> {
         if !token.contains('=') {
             values.push(
                 args.get(idx)
-                    .ok_or_else(|| Failure::usage("global option requires a value"))?
+                    .ok_or_else(|| {
+                        Failure::syntax(format!("argument {token}: expected one argument"))
+                    })?
                     .clone(),
             );
             idx += 1;
@@ -305,10 +321,12 @@ fn parse_global(args: &[String]) -> Result<(Global, &str, &[String])> {
     let opts = Options::parse(&values, &["store", "actor", "kind"], &[])?;
     let cmd = args
         .get(idx)
-        .ok_or_else(|| Failure::usage("a command is required"))?;
+        .ok_or_else(|| Failure::syntax("a command is required"))?;
     let kind = opts.get("kind").unwrap_or("human").to_owned();
     if !matches!(kind.as_str(), "human" | "agent" | "service") {
-        return Err(Failure::usage("invalid actor kind"));
+        return Err(Failure::syntax(format!(
+            "argument --kind: invalid choice: {kind:?} (choose from human, agent, service)"
+        )));
     }
     let specified_actor = opts
         .get("actor")

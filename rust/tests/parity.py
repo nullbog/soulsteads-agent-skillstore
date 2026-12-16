@@ -240,6 +240,22 @@ def native_transports_parity(driver: Path) -> None:
                 assert json.loads(out.stdout)["store"] == url
                 assert package.read_tree(remote_target / "fixture") == changed_files
                 tracked_cli = [*native_remote, "tracked"]
+                local_source = base / "stale-save-source"
+                local_source.mkdir()
+                (local_source / "SKILL.md").write_bytes(changed_files["SKILL.md"][0])
+                stale_args = ["--store", url, "tracked", "save", str(local_source),
+                              "--expected-revision", "1"]
+                stale_results = [
+                    subprocess.run([*entry, *stale_args], env={**remote_env, "PYTHONPATH": str(ROOT / "src")}, capture_output=True,
+                                   text=True, timeout=30)
+                    for entry in ([sys.executable, "-B", "-m", "skillstore"], [str(cli)])
+                ]
+                assert all(result.returncode == 3 and not result.stdout for result in stale_results)
+                diagnostics = [json.loads(result.stderr) for result in stale_results]
+                assert diagnostics[0]["current_revision"] == 2
+                assert diagnostics[0] == diagnostics[1], diagnostics
+                assert all(old_agent not in result.stderr for result in stale_results)
+                assert private.tracked_history("fixture")[0] == rev2
                 history = subprocess.run([*tracked_cli, "history", "fixture"], env=remote_env,
                     capture_output=True, check=True, text=True, timeout=30)
                 assert json.loads(history.stdout)[0] == rev2
@@ -361,6 +377,9 @@ def cli_diagnostics_parity(driver: Path) -> None:
             assert old.returncode == port.returncode and not old.stdout and not port.stdout
             assert json.loads(old.stderr) == json.loads(port.stderr)
         for args in (
+            [],
+            ["--store"],
+            ["--kind", "unknown", "search"],
             ["init", str(base / "not-created")],
             [*store, "search", "--bogus"],
         ):

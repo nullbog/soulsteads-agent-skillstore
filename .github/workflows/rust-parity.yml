@@ -46,12 +46,16 @@ jobs:
           cargo test --locked
           cargo build --locked --bins
           python -B tests/parity.py
+      - name: Build the optimized native candidate
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: cargo build --locked --release --manifest-path rust/Cargo.toml --bin skillstore-rust
       - name: Qualify both aliases from the local native archive
         run: |
           set -eu
           scratch="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/rust-skillstore.XXXXXXXX")"
           mkdir "$scratch/extracted"
-          bash rust/scripts/package-candidate.sh "$(pwd -P)/rust/target/debug/skillstore-rust" "$scratch"
+          bash rust/scripts/package-candidate.sh "$(pwd -P)/rust/target/release/skillstore-rust" "$scratch"
           tar -xzf "$scratch/"*.tar.gz -C "$scratch/extracted"
           bin="$(find "$scratch/extracted" -path '*/bin/soulsteads-skillstore' -type f)"
           test -n "$bin"
@@ -68,7 +72,7 @@ jobs:
           python -m pip install 'pytest==9.0.2' 'playwright==1.63.0'
           python -m playwright install --with-deps --only-shell chromium
           export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
-          export SKILLSTORE_TEST_NATIVE="$PWD/rust/target/debug/skillstore-rust"
+          export SKILLSTORE_TEST_NATIVE="$PWD/rust/target/release/skillstore-rust"
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_management_browser.py
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_git_remote.py -k 'local_checkout or remote_ref_refresh'
       - name: Qualify the Linux Debian package and native container candidate
@@ -77,7 +81,7 @@ jobs:
           set -eu
           scratch="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/rust-skillstore-deb.XXXXXXXX")"
           mkdir "$scratch/debian" "$scratch/extracted" "$scratch/image"
-          bash rust/scripts/package-candidate-deb.sh "$(pwd -P)/rust/target/debug/skillstore-rust" "$scratch/debian" >"$scratch/digest"
+          bash rust/scripts/package-candidate-deb.sh "$(pwd -P)/rust/target/release/skillstore-rust" "$scratch/debian" >"$scratch/digest"
           sha256sum -c "$scratch/digest"
           dpkg-deb -x "$scratch/debian/"*.deb "$scratch/extracted"
           test ! -e "$scratch/extracted/usr/bin"

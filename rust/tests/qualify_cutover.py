@@ -19,15 +19,17 @@ from skillstore.server import add_token
 from skillstore.store import LocalStore, make_actor
 
 
-def qualify(native, workspace):
-    python = [sys.executable, "-B", "-m", "skillstore"]
+def qualify(native, workspace, legacy=None):
+    python = [str(legacy)] if legacy else [sys.executable, "-B", "-m", "skillstore"]
     root = workspace / "registry"
     source = workspace / "source"
     target = workspace / "profile/skills"
     home = workspace / "home"
     for directory in (source, target.parent, home):
         directory.mkdir(mode=0o700)
-    environment = {"HOME": str(home), "PATH": os.environ["PATH"], "PYTHONPATH": str(REPO / "src")}
+    environment = {"HOME": str(home), "PATH": os.environ["PATH"], "PYTHONNOUSERSITE": "1"}
+    if legacy is None:
+        environment["PYTHONPATH"] = str(REPO / "src")
 
     def cli(runtime, *args, success=True):
         argv = [*runtime, *args]
@@ -94,9 +96,12 @@ def qualify(native, workspace):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skillstore", required=True, type=Path)
+    parser.add_argument("--legacy", type=Path,
+                        help="Optional isolated installed Python CLI instead of this checkout")
     args = parser.parse_args()
+    legacy = args.legacy.absolute() if args.legacy else None
     with tempfile.TemporaryDirectory(prefix="skillstore-cutover-rehearsal-") as folder:
-        qualify(args.skillstore.resolve(strict=True), Path(folder).resolve())
+        qualify(args.skillstore.resolve(strict=True), Path(folder).resolve(), legacy)
 
 
 if __name__ == "__main__":

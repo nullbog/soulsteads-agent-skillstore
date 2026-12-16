@@ -1,7 +1,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use rmcp::{
-    model::{CallToolRequestParams, ProtocolVersion},
+    model::{CallToolRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceContents},
     service::{ClientLifecycleMode, ClientServiceExt},
     transport::{
         streamable_http_client::StreamableHttpClientTransportConfig, StreamableHttpClientTransport,
@@ -29,10 +29,60 @@ async fn official_sdk_client_discovers_the_authenticated_http_cli() {
             &key,
         )
         .unwrap();
+        let fixture = temp.join("source");
+        std::fs::create_dir(&fixture).unwrap();
+        std::fs::write(
+            fixture.join("SKILL.md"),
+            "---\nname: sdk-fixture\ndescription: Offline SDK fixture\n---\nContents\n",
+        )
+        .unwrap();
+        std::fs::write(fixture.join("example.wasm"), b"\0asm\x01\0\0\0").unwrap();
+        let cli = env!("CARGO_BIN_EXE_skillstore-rust");
+        let submitted = tokio::process::Command::new(cli)
+            .arg("--store")
+            .arg(&root)
+            .args(["--actor", "author", "submit"])
+            .arg(&fixture)
+            .args([
+                "1.0.0",
+                "--source",
+                "https://example.invalid/fixture",
+                "--revision",
+                "fixture",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            submitted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&submitted.stderr)
+        );
+        let approved = tokio::process::Command::new(cli)
+            .arg("--store")
+            .arg(&root)
+            .args([
+                "--actor",
+                "reviewer",
+                "review",
+                "sdk-fixture",
+                "1.0.0",
+                "approve",
+                "--note",
+                "Fixture",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            approved.status.success(),
+            "{}",
+            String::from_utf8_lossy(&approved.stderr)
+        );
         let token = std::fs::read_to_string(&key).unwrap();
         let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_skillstore-rust"))
             .arg("--store")
-            .arg(root)
+            .arg(&root)
             .args(["serve-mcp", "--port", "0", "--skills"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -71,8 +121,34 @@ async fn official_sdk_client_discovers_the_authenticated_http_cli() {
             .await
             .unwrap();
         assert_eq!(reply.is_error, Some(false));
-        assert_eq!(reply.into_typed::<Value>().unwrap(), serde_json::json!([]));
-        assert!(client.list_all_resources().await.unwrap().is_empty());
+        let results: Value = reply.into_typed().unwrap();
+        assert_eq!(results[0]["name"], "sdk-fixture");
+        let resources = client.list_all_resources().await.unwrap();
+        let example = resources
+            .iter()
+            .find(|item| item.uri.ends_with("/example.wasm"))
+            .unwrap();
+        let result = client
+            .read_resource(ReadResourceRequestParams::new(&example.uri))
+            .await
+            .unwrap();
+        match &result.contents[0] {
+            ResourceContents::BlobResourceContents {
+                blob, mime_type, ..
+            } => {
+                assert_eq!(mime_type.as_deref(), Some("application/wasm"));
+                assert_eq!(blob, "AGFzbQEAAAA=");
+            }
+            other => panic!("expected a verified binary resource, got {other:?}"),
+        }
+        assert_eq!(
+            skillstore_port::access_tokens::revoke(&root, "reader").unwrap(),
+            1
+        );
+        assert!(client
+            .call_tool(CallToolRequestParams::new("skillstore_search"))
+            .await
+            .is_err());
         client.cancel().await.unwrap();
         child.kill().await.unwrap();
     })

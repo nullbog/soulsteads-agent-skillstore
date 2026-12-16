@@ -31,8 +31,8 @@ cargo test --locked --manifest-path rust/Cargo.toml
 python3 -B rust/tests/parity.py
 ```
 
-CI runs the Python comparison suite and the installed-binary qualifier on
-Linux and macOS. Real MCP clients verify both transports. Python is used by
+CI runs the Python comparison suite and qualifies the optimized native
+archives on Linux and macOS. Real MCP clients verify both transports. Python is used by
 the test harness only; the native executable does not invoke it.
 
 To assemble a local, unshipped Linux or macOS test archive from an already built

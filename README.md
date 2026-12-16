@@ -109,7 +109,13 @@ filenames and `:` in package metadata.
 
 ### Try a disposable registry in one command
 
-From this checkout, run `bash scripts/quickstart.sh`. The script verifies the
+Run this in Bash; no checkout is needed:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/quickstart.sh | bash
+```
+
+The script verifies the
 product's pinned release wheel, installs it with PyYAML into a private temporary
 virtual environment, and initializes a local registry. It submits, approves,
 and finds one example skill version. Python 3.11+, `curl`, `uv`, and network

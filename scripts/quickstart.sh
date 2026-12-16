@@ -5,6 +5,9 @@ umask 077
 die() { printf '%s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "Required command not found: $1"; }
 
+# Keep setup inside a complete function definition so a truncated stream
+# does not start installing before Bash has parsed the full script.
+main() {
 mode=release
 case "${1-}" in
   "") [[ $# == 0 ]] || die 'See --help.' ;;
@@ -84,3 +87,6 @@ registry="$work/registry"
 printf 'Ready registry: %s\n' "$registry"
 printf 'Search again: %q --store %q search demo-skill\n' "$cli" "$registry"
 printf 'Quickstart completed in %s seconds (elapsed).\n' "$SECONDS"
+}
+
+main "$@"

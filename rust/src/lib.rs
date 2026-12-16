@@ -9,6 +9,8 @@ pub mod audit_log;
 pub mod catalog;
 pub mod diff;
 mod frontmatter;
+#[cfg(target_os = "linux")]
+pub mod git_source;
 pub mod hermes_backup;
 #[cfg(target_os = "linux")]
 pub mod hermes_fs;

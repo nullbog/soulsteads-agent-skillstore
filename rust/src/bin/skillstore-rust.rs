@@ -702,6 +702,243 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 .map_err(Failure::io)?;
             Ok(None)
         }
+        "submit-git" | "git-status" => {
+            use skillstore_port::git_source;
+            let opts = Options::parse(
+                args,
+                &[
+                    "repo",
+                    "git-remote",
+                    "revision",
+                    "source",
+                    "version",
+                    "changelog",
+                ],
+                &[],
+            )?;
+            opts.arity(
+                if cmd == "submit-git" { 2 } else { 1 },
+                if cmd == "submit-git" { 2 } else { 1 },
+            )?;
+            let (repo, remote) = if opts.get("repo").is_some() || opts.get("git-remote").is_some() {
+                (
+                    opts.get("repo").map(str::to_owned),
+                    opts.get("git-remote").map(str::to_owned),
+                )
+            } else {
+                (
+                    env::var("SKILLSTORE_GIT_REPO")
+                        .ok()
+                        .filter(|s| !s.is_empty()),
+                    env::var("SKILLSTORE_GIT_REMOTE")
+                        .ok()
+                        .filter(|s| !s.is_empty()),
+                )
+            };
+            let repo = repo.as_deref().map(std::path::Path::new);
+            let revision = opts.get("revision").unwrap_or("HEAD");
+            let version = if cmd == "submit-git" {
+                &opts.positionals[1]
+            } else {
+                opts.require("version")?
+            };
+            skillstore_port::version::Version::parse(version)
+                .map_err(|e| Failure::usage(e.to_string()))?;
+            let remote_store = global.remote()?;
+            let convert = |e: git_source::GitSourceError| {
+                let (code, status) = match e.code {
+                    "validation_failed" => ("validation_failed", 2),
+                    "conflict" => ("conflict", 3),
+                    "integrity_error" => ("integrity_error", 4),
+                    "not_found" => ("not_found", 7),
+                    "usage_error" => ("usage_error", 64),
+                    _ => ("io_or_data_error", 1),
+                };
+                let mut result = Failure::new(code, status, e.message);
+                result.report = e.details.get("report").cloned();
+                result
+            };
+            if cmd == "submit-git" {
+                let uri = opts.get("source").map(str::to_owned).or_else(|| {
+                    remote
+                        .is_none()
+                        .then(|| env::var("SKILLSTORE_GIT_SOURCE").ok())
+                        .flatten()
+                });
+                let (tree, source) = git_source::git_files(
+                    repo,
+                    &opts.positionals[0],
+                    revision,
+                    uri.as_deref(),
+                    remote.as_deref(),
+                    None,
+                )
+                .map_err(convert)?;
+                let bytes = package::pack(&tree).map_err(Failure::io)?;
+                let changelog = opts.get("changelog").unwrap_or("");
+                if let Some(remote_store) = remote_store {
+                    let bundle = skillstore_port::remote_client::encode_package(&bytes);
+                    Ok(Some(remote_store.call("submit", json!({"package_b64":bundle,"version":version,"source":source,"changelog":changelog}))?))
+                } else {
+                    Ok(Some(skillstore_port::submission::submit_local(
+                        global.store()?,
+                        &bytes,
+                        version,
+                        &global.actor,
+                        &global.kind,
+                        source,
+                        changelog,
+                    )?))
+                }
+            } else {
+                let name = &opts.positionals[0];
+                let record = if let Some(remote_store) = remote_store {
+                    remote_store.call("release", json!({"name": name, "version": version}))?
+                } else {
+                    global.registry()?.release(name, version)?
+                };
+                let old = &record["provenance"]["source"];
+                if old["type"] != "git"
+                    || ["uri", "path", "revision"]
+                        .iter()
+                        .any(|key| !old[*key].is_string())
+                {
+                    return Err(Failure::usage(
+                        "this version was not submitted from a tracked Git source",
+                    ));
+                }
+                let uri = old["uri"].as_str().expect("verified URI");
+                if remote.as_deref().is_some_and(|value| value != uri) {
+                    return Err(Failure::usage(
+                        "--git-remote must match the Git source recorded for this version",
+                    ));
+                }
+                let (tree, source) = git_source::git_files(
+                    repo,
+                    old["path"].as_str().expect("verified Git path"),
+                    revision,
+                    if remote.is_some() { None } else { Some(uri) },
+                    remote.as_deref(),
+                    Some(name),
+                )
+                .map_err(convert)?;
+                let digest = package::tree_digest(&tree);
+                Ok(Some(
+                    json!({"name":name,"version":version,"path":source["path"],
+                    "recorded_revision":old["revision"],"revision":source["revision"],
+                    "recorded_digest":record["digest"],"digest":digest,"content_changed":record["digest"] != digest }),
+                ))
+            }
+        }
+        "tracked" => {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            use std::{io::Write, os::unix::fs::OpenOptionsExt};
+            let subgroup = args
+                .first()
+                .ok_or_else(|| Failure::usage("tracked requires a subcommand"))?;
+            let remote = global.remote()?.ok_or_else(|| {
+                Failure::usage(
+                    "tracked commands require an HTTP registry and a Skillstore bearer token",
+                )
+            })?;
+            if env::var("SKILLSTORE_TOKEN")
+                .ok()
+                .is_none_or(|token| token.is_empty())
+            {
+                return Err(Failure::usage(
+                    "tracked commands require an HTTP registry and a Skillstore bearer token",
+                ));
+            }
+            let (flags, count): (&[&str], usize) = match subgroup.as_str() {
+                "owners" => (&["after-owner"], 0),
+                "list" => (&["owner", "after-name"], 0),
+                "history" => (&["owner", "before-revision"], 1),
+                "save" => (&["owner", "expected-revision"], 1),
+                "get" => (&["owner"], 3),
+                "submit" => (&["owner"], 3),
+                "reviews" => (&["after-id"], 0),
+                "review-get" => (&[], 2),
+                "decide" => (&["note"], 2),
+                _ => return Err(Failure::usage("unknown tracked subcommand")),
+            };
+            let opts = Options::parse(&args[1..], flags, &[])?;
+            opts.arity(count, count)?;
+            let p = &opts.positionals;
+            let parse_num = |s: &str| {
+                s.parse::<i64>()
+                    .map_err(|_| Failure::usage("invalid revision number"))
+            };
+            let (method, params, output) = match subgroup.as_str() {
+                "owners" => (
+                    "tracked_owners",
+                    json!({"after_owner":opts.get("after-owner")}),
+                    None,
+                ),
+                "list" => (
+                    "tracked_list",
+                    json!({"owner":opts.get("owner"),"after_name":opts.get("after-name")}),
+                    None,
+                ),
+                "history" => (
+                    "tracked_history",
+                    json!({"owner":opts.get("owner"),"name":p[0],
+                    "before_revision":opts.get("before-revision").map(parse_num).transpose()?}),
+                    None,
+                ),
+                "save" => {
+                    let tree = package_tree::read_tree(&p[0]).map_err(Failure::io)?;
+                    let archive = package::pack(&tree).map_err(Failure::io)?;
+                    let encoded = skillstore_port::remote_client::encode_package(&archive);
+                    (
+                        "tracked_save",
+                        json!({"owner":opts.get("owner"),"package_b64":encoded,
+                        "expected_revision":parse_num(opts.require("expected-revision")?)?}),
+                        None,
+                    )
+                }
+                "get" => (
+                    "tracked_package",
+                    json!({"owner":opts.get("owner"),"name":p[0],"revision":parse_num(&p[1])?}),
+                    Some(&p[2]),
+                ),
+                "submit" => (
+                    "tracked_submit",
+                    json!({"owner":opts.get("owner"),"name":p[0],"revision":parse_num(&p[1])?,"version":p[2]}),
+                    None,
+                ),
+                "reviews" => (
+                    "tracked_reviews",
+                    json!({"after_id":opts.get("after-id")}),
+                    None,
+                ),
+                "review-get" => ("tracked_review_package", json!({"id":p[0]}), Some(&p[1])),
+                "decide" => (
+                    "tracked_decide",
+                    json!({"id":p[0],"decision":p[1],"note":opts.get("note").unwrap_or("")}),
+                    None,
+                ),
+                _ => unreachable!(),
+            };
+            let result = remote.call(method, params)?;
+            if let Some(output) = output {
+                let text = result["package_b64"]
+                    .as_str()
+                    .ok_or_else(|| Failure::io("registry did not return a package"))?;
+                let bytes = STANDARD.decode(text).map_err(Failure::io)?;
+                let mut file = std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(output)
+                    .map_err(Failure::io)?;
+                file.write_all(&bytes)
+                    .and_then(|_| file.sync_all())
+                    .map_err(Failure::io)?;
+                Ok(Some(json!({"output":output,"bytes":bytes.len()})))
+            } else {
+                Ok(Some(result))
+            }
+        }
         "tracking" => {
             use skillstore_port::tracking;
             let opts = Options::parse(args, &["directory", "skills-root", "output"], &[])?;

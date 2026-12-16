@@ -230,6 +230,15 @@ def native_transports_parity(driver: Path) -> None:
                     capture_output=True, check=True, text=True, timeout=30)
                 assert json.loads(out.stdout)["store"] == url
                 assert package.read_tree(remote_target / "fixture") == changed_files
+                tracked_cli = [*native_remote, "tracked"]
+                history = subprocess.run([*tracked_cli, "history", "fixture"], env=remote_env,
+                    capture_output=True, check=True, text=True, timeout=30)
+                assert json.loads(history.stdout)[0] == rev2
+                output_archive = base / "downloaded-private.tar.gz"
+                subprocess.run([*tracked_cli, "get", "fixture", "2", str(output_archive)], env=remote_env,
+                    capture_output=True, check=True, text=True, timeout=30)
+                assert stat.S_IMODE(output_archive.stat().st_mode) == 0o600
+                assert package.unpack(output_archive.read_bytes()) == changed_files
                 subprocess.run(
                     [str(cli), "--store", str(root), "revoke", "foreign-agent"],
                     capture_output=True, text=True, check=True, timeout=30,
@@ -468,6 +477,29 @@ def candidate_cli_workflow(driver: Path) -> None:
         assert recovery["proposal"] == py.proposal(staged["id"]) and recovery["release"] == py.release("demo", "4.0.0")
         for event in events:
             assert sum(row["event_id"] == event["event_id"] for row in py.audit(limit=0)) == 1
+        assert cmd("verify") == py.verify()
+
+        # Git's commit, not a dirty checkout, is the submission source.
+        git = base / "git"
+        git.mkdir()
+        subprocess.run(["git","-C",str(git),"init","-q"], capture_output=True, check=True, timeout=15)
+        skill = git / "fixture"
+        skill.mkdir()
+        staged = skill / "SKILL.md"
+        valid = "---\nname: git-fixture\ndescription: Git fixture\n---\nCommitted instructions.\n"
+        staged.write_text(valid)
+        subprocess.run(["git","-C",str(git),"add","--","fixture/SKILL.md"], capture_output=True, check=True, timeout=15)
+        subprocess.run(["git","-C",str(git),"-c","user.name=Fixture","-c","user.email=fixture@example.invalid",
+                        "commit","-qm","Add fixture"], capture_output=True, check=True, timeout=15)
+        staged.write_text("uncommitted changes must not enter the package")
+        from skillstore.git_source import git_files
+        source_label = "https://example.invalid/repo"
+        expected_tree, provenance = git_files(str(git), "fixture", "HEAD", source_label)
+        imported=cmd("--actor","author","submit-git","fixture","1.0.0","--repo",str(git),"--source",source_label)
+        assert imported["provenance"]["source"] == provenance
+        assert package.unpack(py.package("git-fixture","1.0.0")) == expected_tree
+        git_status=cmd("git-status","git-fixture","--version","1.0.0","--repo",str(git))
+        assert not git_status["content_changed"] and git_status["revision"] == provenance["revision"]
         assert cmd("verify") == py.verify()
         from skillstore.targets import plan_target
         assert cmd("target", "--harness", "codex", "--scope", "project", "--root", str(base)) == plan_target("codex", "project", str(base))

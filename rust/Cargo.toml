@@ -24,6 +24,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 getrandom = "0.3"
+tempfile = "3"
 rusqlite = { version = "=0.38.0", features = ["bundled", "limits"] }
 time = "0.3"
 rustix = { version = "1", features = ["process"] }

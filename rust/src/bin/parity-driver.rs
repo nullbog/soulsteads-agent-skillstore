@@ -39,6 +39,21 @@ fn main() -> Result<(), Box<dyn Error>> {
                 json!({"manifest": package::manifest(&tree), "tree_digest": package::tree_digest(&tree)})
             );
         }
+        [cmd, path, name, from, to] if cmd == "diff-releases" => {
+            let registry = skillstore_port::registry::Registry::open(path)?;
+            let report = registry.diff(name, from, to)?;
+            let mut value = serde_json::to_value(report)?;
+            value["name"] = json!(name);
+            value["from"] = json!(from);
+            value["to"] = json!(to);
+            println!("{value}");
+        }
+        [cmd, from, to] if cmd == "diff-archives" => {
+            let old = package::unpack(&read_archive(Path::new(from))?)?;
+            let new = package::unpack(&read_archive(Path::new(to))?)?;
+            let report = skillstore_port::diff::diff_trees(&old, &new, "old", "new");
+            println!("{}", serde_json::to_string(&report)?);
+        }
         [cmd, path, name, version] if cmd == "read-package" => {
             let registry = skillstore_port::registry::Registry::open(path)?;
             std::io::stdout()

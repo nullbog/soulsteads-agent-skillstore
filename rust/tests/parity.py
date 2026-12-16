@@ -8,6 +8,7 @@ import os
 import re
 import stat
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
@@ -106,6 +107,79 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
         registry.withdraw("demo", "1.0.0", make_actor("reviewer"), "Withdrawn fixture")
         assert_same_release()
+
+
+def package_diff_parity(driver: Path) -> None:
+    rand = random.Random(834917)
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-diff-") as temp:
+        root = Path(temp) / "registry"
+        registry = LocalStore.init(root, ["reviewer"])
+        skill = b"---\nname: demo\ndescription: Diff fixture\n---\nDemo\n"
+        names = ("bin", "empty-added", "empty-gone", "notes/café.txt", "scripts/tool")
+        old = {
+            "SKILL.md": (skill, False),
+            "bin": (b"\x00before", False),
+            "empty-gone": (b"", False),
+            "notes/café.txt": (b"one\r\ntwo\r\nthree", False),
+            "scripts/tool": (b"#!/bin/sh\necho ok\n", False),
+        }
+        new = {
+            "SKILL.md": (skill, False),
+            "bin": (b"\xffafter", False),
+            "empty-added": (b"", False),
+            "notes/café.txt": (b"one\r\nchanged\r\nthree\n", False),
+            "scripts/tool": (old["scripts/tool"][0], True),
+        }
+        for version, files in (("1.0.0", old), ("1.1.0", new)):
+            registry.submit(package.pack(files), version, make_actor("author"), {
+                "uri": "https://example.org/skills.git", "revision": "synthetic-fixture",
+            })
+            registry.review("demo", version, "approve", make_actor("reviewer"), "Fixture")
+        args = ["diff-releases", str(root), "demo", "1.0.0", "1.1.0"]
+        actual = json.loads(call(driver, *args))
+        assert actual == registry.diff("demo", "1.0.0", "1.1.0")
+        assert actual["modified"] == ["bin", "notes/café.txt", "scripts/tool"]
+        assert "No newline at end of file" in actual["diff"]
+        changed = root / "skills/demo/versions/1.1.0/package/notes/café.txt"
+        changed.write_bytes(b"corrupted")
+        refused = subprocess.run([str(driver), *args], capture_output=True, timeout=30)
+        assert refused.returncode != 0 and not refused.stdout and b"digest mismatch" in refused.stderr
+
+        before = Path(temp) / "before.tar.gz"
+        after = Path(temp) / "after.tar.gz"
+
+        def check(a, b):
+            before.write_bytes(package.pack(a))
+            after.write_bytes(package.pack(b))
+            expected = package.diff_trees(a, b)
+            assert json.loads(call(driver, "diff-archives", str(before), str(after))) == expected
+
+        check(old, new)
+        check(old, old)
+        check({}, new)
+        check(old, {})
+        check({"text": (b"same\n" * 202 + b"a\n" + b"same\n" * 10 + b"z\n", False)},
+              {"text": (b"same\n" * 201 + b"b\n" + b"same\n" * 11 + b"z\n", False)})
+        shared = [f"line {i}\n".encode() for i in range(20)]
+        disjoint = shared.copy()
+        disjoint[2] = b"first changed\n"
+        disjoint[16] = b"second changed\n"
+        check({"text": (b"".join(shared), False)}, {"text": (b"".join(disjoint), False)})
+        for _ in range(64):
+            original = {}
+            revised = {}
+            for name in names:
+                lines = [rand.choice([b"a\n", b"b\r\n", b"\n", b"repeat\n"]) for _ in range(rand.randrange(19))]
+                modified = lines.copy()
+                if rand.randrange(2):
+                    modified.insert(rand.randrange(len(modified) + 1), b"new\n")
+                if modified and rand.randrange(2):
+                    modified.pop(rand.randrange(len(modified)))
+                if rand.randrange(5):
+                    original[name] = (b"".join(lines) + rand.choice([b"", b"tail"]), bool(rand.randrange(2)))
+                if rand.randrange(5):
+                    revised[name] = (b"".join(modified) + rand.choice([b"", b"tail"]), bool(rand.randrange(2)))
+            check(original, revised)
 
 
 def directory_and_download_parity(driver: Path) -> None:
@@ -332,6 +406,8 @@ def main() -> None:
     if sys.platform.startswith("linux") and os.geteuid() != 0:
         fresh_registry_parity(driver)
         print("PASS: Python verifies, reviews, and installs from a Rust-initialized registry")
+    package_diff_parity(driver)
+    print("PASS: Rust diff matches the Python registry and 70 archive comparisons")
     directory_and_download_parity(driver)
     print("PASS: Rust reads Python skill trees and only exports digest-verified registry archives")
     latest_registry_parity(driver)

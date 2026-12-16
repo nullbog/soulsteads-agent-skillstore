@@ -158,6 +158,23 @@ fn open_release(
     Ok((release, record))
 }
 
+fn verified_tree(
+    root: &OwnedFd,
+    name: &str,
+    version: &str,
+) -> Result<crate::package::Tree, RegistryError> {
+    let (release, record) = open_release(root, name, version)?;
+    let expected = record
+        .get("digest")
+        .and_then(Value::as_str)
+        .ok_or(RegistryError::InvalidRecord("release.json"))?;
+    let dir = directory_at(&release, "package", "package")?;
+    let files = crate::package_tree::read_tree_at(dir).map_err(RegistryError::Tree)?;
+    crate::package::verify_digest(&files, expected, &format!("{name}@{version}"))
+        .map_err(RegistryError::Package)?;
+    Ok(files)
+}
+
 #[derive(Debug)]
 pub struct Registry {
     root: OwnedFd,
@@ -196,16 +213,29 @@ impl Registry {
     pub fn package(&self, name: &str, version: &str) -> Result<Vec<u8>, RegistryError> {
         validate_release_path(name, version)?;
         self.with_read_lock(|root| {
-            let (release, record) = open_release(root, name, version)?;
-            let expected = record
-                .get("digest")
-                .and_then(Value::as_str)
-                .ok_or(RegistryError::InvalidRecord("release.json"))?;
-            let dir = directory_at(&release, "package", "package")?;
-            let files = crate::package_tree::read_tree_at(dir).map_err(RegistryError::Tree)?;
-            crate::package::verify_digest(&files, expected, &format!("{name}@{version}"))
-                .map_err(RegistryError::Package)?;
+            let files = verified_tree(root, name, version)?;
             crate::package::pack(&files).map_err(RegistryError::Package)
+        })
+    }
+
+    /// Compare exact releases after verifying both trees under one shared lock.
+    pub fn diff(
+        &self,
+        name: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<crate::diff::DiffReport, RegistryError> {
+        validate_release_path(name, from)?;
+        validate_release_path(name, to)?;
+        self.with_read_lock(|root| {
+            let before = verified_tree(root, name, from)?;
+            let after = verified_tree(root, name, to)?;
+            Ok(crate::diff::diff_trees(
+                &before,
+                &after,
+                &format!("{name}@{from}"),
+                &format!("{name}@{to}"),
+            ))
         })
     }
 

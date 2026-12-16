@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+pub mod diff;
 #[cfg(target_os = "linux")]
 pub mod init;
 pub mod package;

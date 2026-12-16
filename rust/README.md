@@ -48,6 +48,19 @@ To check the optional adapters on a trusted Hermes checkout, run
 `python3 rust/tests/qualify_hermes.py --help`. It uses a disposable profile,
 does not contact a model, and requires Hermes without Python Skillstore.
 
+## Intentional differences in the candidate
+
+- Off-loopback HTTP listeners require `--private-read`. To share a registry, use
+  client tokens and protect transport with TLS; the MCP HTTP listener stays on
+  loopback.
+- The native registry client does not use environment proxy settings or forward
+  requests through redirects. Use the registry URL directly.
+- Registry paths are validated before opening entries, and entry symlinks are not
+  followed. Unknown or pending registry journals are not interpreted by the
+  read-only registry layer.
+- The Rust candidate's help text is not a byte-for-byte copy of Python's. Error
+  codes and JSON details remain the contract for scripts.
+
 This is not a cutover. Exact diagnostics and unsupported YAML edge cases,
 release installation from supported packages, and rollback rehearsals on
 representative existing data remain qualification gates.

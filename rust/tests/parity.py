@@ -389,6 +389,8 @@ def cli_diagnostics_parity(driver: Path) -> None:
             [],
             ["--store"],
             ["--kind", "unknown", "search"],
+            [*store, "serve", "--port", "not-a-port"],
+            [*store, "serve-mcp", "--port", "not-a-port"],
             ["init", str(base / "not-created")],
             [*store, "search", "--bogus"],
         ):

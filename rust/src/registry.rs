@@ -721,7 +721,8 @@ mod tests {
         assert_eq!(registry.release("demo", "1.2.3-rc.1").unwrap(), record);
         assert!(matches!(
             registry.release("demo", "1.2.3"),
-            Err(RegistryError::NotFound(_))
+            Err(RegistryError::LookupNotFound(message))
+                if message == "skill 'demo' has no version 1.2.3"
         ));
         {
             let writer = fs::File::open(home.path().join(".lock")).unwrap();

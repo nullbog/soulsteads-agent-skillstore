@@ -760,12 +760,21 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
     }
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn listen_port(raw: &str) -> Result<u16> {
+    let value = raw
+        .parse::<i64>()
+        .map_err(|_| Failure::syntax(format!("argument --port: invalid int value: {raw:?}")))?;
+    u16::try_from(value).map_err(|_| Failure::usage("port must be between 0 and 65535"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<Value>> {
     use skillstore_port::{access_tokens, mcp_local, native_service};
     match cmd {
         "serve" => {
             let options = Options::parse(args, &["host", "port"], &["private-read"])?;
             options.arity(0, 0)?;
+            let port = listen_port(options.get("port").unwrap_or("8765"))?;
             let name = options.get("host").unwrap_or("127.0.0.1");
             let host = if name.eq_ignore_ascii_case("localhost") {
                 std::net::Ipv4Addr::LOCALHOST.into()
@@ -778,11 +787,6 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                     "non-loopback Skillstore HTTP requires --private-read",
                 ));
             }
-            let port = options
-                .get("port")
-                .unwrap_or("8765")
-                .parse::<u16>()
-                .map_err(|_| Failure::usage("invalid port"))?;
             native_service::serve(
                 global.store()?,
                 (host, port).into(),
@@ -794,11 +798,7 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
         "serve-mcp" => {
             let options = Options::parse(args, &["port"], &["skills"])?;
             options.arity(0, 0)?;
-            let port = options
-                .get("port")
-                .unwrap_or("8766")
-                .parse::<u16>()
-                .map_err(|_| Failure::usage("invalid port"))?;
+            let port = listen_port(options.get("port").unwrap_or("8766"))?;
             native_service::serve_mcp(global.store()?, port, options.get("skills").is_some())
                 .map_err(Failure::io)?;
             Ok(None)

@@ -24,13 +24,13 @@ pub const USER_VERSION: i64 = 1;
 pub const MAX_ROWS_PER_PAGE: i64 = 200;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 const MAX_BUNDLE_BYTES: usize = 40 * 1024 * 1024;
-const SCHEMA_REVISIONS: &str = "CREATE TABLE revisions (
+pub(crate) const SCHEMA_REVISIONS: &str = "CREATE TABLE revisions (
     owner TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL CHECK (revision > 0),
     digest TEXT NOT NULL, description TEXT NOT NULL, saved_by TEXT NOT NULL,
     saved_at TEXT NOT NULL, bundle BLOB NOT NULL,
     PRIMARY KEY (owner, name, revision)
 ) WITHOUT ROWID";
-const SCHEMA_SUBMISSIONS: &str = "CREATE TABLE submissions (
+pub(crate) const SCHEMA_SUBMISSIONS: &str = "CREATE TABLE submissions (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL,
     version TEXT NOT NULL, digest TEXT NOT NULL, submitted_by TEXT NOT NULL, submitted_kind TEXT NOT NULL,
     submitted_at TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'reviewed', 'rejected')),
@@ -146,7 +146,7 @@ fn same(left: &Metadata, right: &Metadata) -> bool {
     left.dev() == right.dev() && left.ino() == right.ino()
 }
 
-fn clean_header(path: &Path, expected: &Metadata) -> Result<(), TrackedReadError> {
+pub(crate) fn clean_header(path: &Path, expected: &Metadata) -> Result<(), TrackedReadError> {
     use rustix::fs::{open, Mode, OFlags};
     let fd = open(
         path,
@@ -195,7 +195,7 @@ fn normalized(sql: &str) -> String {
     sql.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn validate_schema(db: &Connection) -> Result<bool, TrackedReadError> {
+pub(crate) fn validate_schema(db: &Connection) -> Result<bool, TrackedReadError> {
     let application: i64 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match (application, version) {
@@ -228,7 +228,7 @@ fn validate_schema(db: &Connection) -> Result<bool, TrackedReadError> {
     Ok(true)
 }
 
-fn owner_id(s: &str) -> Result<&str, TrackedReadError> {
+pub(crate) fn owner_id(s: &str) -> Result<&str, TrackedReadError> {
     let first = s.as_bytes().first().copied();
     if s.len() > 128
         || !first.is_some_and(|b| b.is_ascii_alphanumeric())
@@ -243,7 +243,7 @@ fn owner_id(s: &str) -> Result<&str, TrackedReadError> {
     Ok(s)
 }
 
-fn skill_name(s: &str) -> Result<&str, TrackedReadError> {
+pub(crate) fn skill_name(s: &str) -> Result<&str, TrackedReadError> {
     if s.len() > MAX_TEXT_BYTES
         || !s.split('-').all(|part| {
             !part.is_empty()
@@ -256,7 +256,7 @@ fn skill_name(s: &str) -> Result<&str, TrackedReadError> {
     }
     Ok(s)
 }
-fn revision_number(n: i64) -> Result<i64, TrackedReadError> {
+pub(crate) fn revision_number(n: i64) -> Result<i64, TrackedReadError> {
     if n > 0 && n < i64::MAX {
         Ok(n)
     } else {
@@ -294,7 +294,7 @@ fn nullable(row: &Row<'_>, column: usize) -> Result<Option<String>, TrackedReadE
     }
 }
 
-fn read_revision(row: &Row<'_>) -> Result<Revision, TrackedReadError> {
+pub(crate) fn read_revision(row: &Row<'_>) -> Result<Revision, TrackedReadError> {
     let revision: i64 = row.get(2)?;
     if revision <= 0 {
         return Err(TrackedReadError::InvalidRow);
@@ -310,7 +310,7 @@ fn read_revision(row: &Row<'_>) -> Result<Revision, TrackedReadError> {
     })
 }
 
-fn read_submission(row: &Row<'_>) -> Result<Submission, TrackedReadError> {
+pub(crate) fn read_submission(row: &Row<'_>) -> Result<Submission, TrackedReadError> {
     let revision: i64 = row.get(3)?;
     if revision <= 0 {
         return Err(TrackedReadError::InvalidRow);
@@ -332,7 +332,7 @@ fn read_submission(row: &Row<'_>) -> Result<Submission, TrackedReadError> {
     })
 }
 
-fn bundle(
+pub(crate) fn bundle(
     db: &Connection,
     owner: &str,
     name: &str,

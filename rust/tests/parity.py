@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from skillstore import package
-from skillstore.errors import IntegrityError, PermissionDenied, UsageError, ValidationFailed
+from skillstore.errors import Conflict, IntegrityError, PermissionDenied, UsageError, ValidationFailed
 from skillstore.install import Installation
 from skillstore.store import LocalStore, _entry_hash, make_actor
 
@@ -182,6 +182,21 @@ def native_transports_parity(driver: Path) -> None:
                 assert admin._call("tracked_list", owner="fixture-agent") == [revision]
                 assert review._call("tracked_reviews") == [ticket]
                 assert review._call("tracked_review_context", id=ticket["id"])["comparison"] is None
+                assert agent._call("tracked_save", expected_revision=1, package_b64=base64.b64encode(packed).decode()) == revision
+                changed_files = {"SKILL.md": (files["SKILL.md"][0] + b"Changed\n", False)}
+                encoded_new = base64.b64encode(package.pack(changed_files)).decode()
+                try:
+                    agent._call("tracked_save", expected_revision=0, package_b64=encoded_new)
+                except Conflict as exc:
+                    assert exc.details["current_revision"] == 1
+                else:
+                    raise AssertionError("stale revision unexpectedly succeeded")
+                rev2 = agent._call("tracked_save", expected_revision=1, package_b64=encoded_new)
+                assert rev2["revision"] == 2 and private.tracked_history("fixture")[0] == rev2
+                denied(lambda: other._call("tracked_save", owner="fixture-agent", expected_revision=2, package_b64=encoded_new))
+                ticket2 = agent._call("tracked_submit", name="fixture", revision=2, version="1.2.0")
+                assert private.tracked_submit("fixture", 2, "1.2.0") == ticket2
+                assert agent._call("tracked_submit", name="fixture", revision=2, version="1.2.0") == ticket2
                 submitted = agent.submit(packed, "1.0.0", source={"type": "source", "uri": "https://example.org/fixture", "revision": "native"})
                 assert submitted["provenance"]["submitted_by"] == {"actor": "fixture-agent", "kind": "agent", "authenticated": True}
                 denied(lambda: agent.review("fixture", "1.0.0", "approve", note="forbidden"))

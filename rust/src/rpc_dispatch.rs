@@ -441,6 +441,50 @@ fn tracked(
             known(method, params, &[])?;
             Ok(json!({"own": actor.kind == "agent", "operate": operator, "review": can_review()?}))
         }
+        "tracked_save" => {
+            use crate::tracked_write::{self, SaveRequest};
+            known(
+                method,
+                params,
+                &["owner", "package_b64", "expected_revision"],
+            )?;
+            let owner = owner()?;
+            let expected = params
+                .get("expected_revision")
+                .and_then(Value::as_i64)
+                .filter(|n| *n >= 0 && *n < i64::MAX)
+                .ok_or_else(|| RpcError::usage("invalid revision number"))?;
+            let archive = STANDARD
+                .decode(string(params, "package_b64")?)
+                .map_err(|_| RpcError::usage("package_b64 is not valid base64"))?;
+            Ok(json!(tracked_write::save(
+                root,
+                SaveRequest {
+                    owner,
+                    actor: &actor.actor,
+                    expected_revision: expected,
+                    archive: &archive,
+                    now: &crate::submission::timestamp(),
+                }
+            )?))
+        }
+        "tracked_submit" => {
+            use crate::tracked_write::{self, SubmitRequest};
+            known(method, params, &["owner", "name", "revision", "version"])?;
+            let owner = owner()?;
+            Ok(json!(tracked_write::submit(
+                root,
+                SubmitRequest {
+                    owner,
+                    actor: &actor.actor,
+                    actor_kind: &actor.kind,
+                    name: string(params, "name")?,
+                    revision: revision("revision")?,
+                    version: string(params, "version")?,
+                    now: &crate::submission::timestamp(),
+                }
+            )?))
+        }
         "tracked_owners" => {
             known(method, params, &["after_owner"])?;
             if !operator {
@@ -537,5 +581,31 @@ fn tracked(
         _ => Err(RpcError::usage(format!(
             "unknown or unsupported method '{method}'"
         ))),
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<crate::tracked_write::TrackedWriteError> for RpcError {
+    fn from(error: crate::tracked_write::TrackedWriteError) -> Self {
+        use crate::tracked_write::TrackedWriteError as E;
+        let message = error.to_string();
+        match error {
+            E::Usage(_) | E::Version(_) => Self::usage(message),
+            E::Conflict { current_revision } => {
+                let mut result = Self::new(409, "conflict", message);
+                result.body["current_revision"] = json!(current_revision);
+                result
+            }
+            E::Validation(report) => {
+                let mut result = Self::new(422, "validation_failed", message);
+                result.body["report"] = json!(report);
+                result
+            }
+            E::Package(_) => Self::new(422, "validation_failed", message),
+            E::UnsafeStorage => Self::new(500, "integrity_error", message),
+            E::NeedsRecovery => Self::new(409, "conflict", message),
+            E::Read(read) => read.into(),
+            _ => Self::internal(),
+        }
     }
 }

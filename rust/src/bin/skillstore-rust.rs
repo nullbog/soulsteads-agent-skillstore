@@ -13,7 +13,8 @@ const HELP: &str = "Skillstore Rust candidate (local catalog and managed targets
 Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service] COMMAND
 Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, proposals, proposal-diff
 Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
-The released Python CLI still provides remote, proposal, tracking, service, and MCP commands.";
+Linux experimental transports: serve, token, revoke, mcp.
+The released Python CLI still provides complete remote, proposal, tracked write, and service behavior.";
 
 #[derive(Debug)]
 struct Failure {
@@ -487,6 +488,119 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         _ => Err(Failure::usage("unsupported command")),
     }
 }
+#[cfg(target_os = "linux")]
+fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<Value>> {
+    use skillstore_port::{access_tokens, mcp_local, native_service};
+    match cmd {
+        "serve" => {
+            let options = Options::parse(args, &["host", "port"], &["private-read"])?;
+            options.arity(0, 0)?;
+            let host = options
+                .get("host")
+                .unwrap_or("127.0.0.1")
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| Failure::usage("host must be a loopback IP address"))?;
+            let port = options
+                .get("port")
+                .unwrap_or("8765")
+                .parse::<u16>()
+                .map_err(|_| Failure::usage("invalid port"))?;
+            native_service::serve(
+                global.store()?,
+                (host, port).into(),
+                options.get("private-read").is_some(),
+            )
+            .map_err(Failure::io)?;
+            Ok(None)
+        }
+        "mcp" => {
+            let options = Options::parse(args, &["target", "harness", "scope", "root"], &[])?;
+            options.arity(0, 0)?;
+            let target = match (options.get("target"), options.get("harness")) {
+                (Some(path), None)
+                    if options.get("scope").is_none() && options.get("root").is_none() =>
+                {
+                    path.into()
+                }
+                (None, Some(harness)) => {
+                    let plan = skillstore_port::targets::plan_target(
+                        harness,
+                        options.require("scope")?,
+                        options.require("root")?,
+                    )
+                    .map_err(|e| Failure::usage(e.to_string()))?;
+                    if !plan.managed_install {
+                        return Err(Failure::usage("this named target is advisory only"));
+                    }
+                    plan.target
+                }
+                _ => return Err(Failure::usage("pass exactly one of --target or --harness")),
+            };
+            let store = global.store().ok().map(std::path::Path::new);
+            mcp_local::serve(
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+                store,
+                std::path::Path::new(&target),
+            )
+            .map_err(Failure::io)?;
+            Ok(None)
+        }
+        "token" => {
+            let options = Options::parse(args, &["token-file"], &["tracked-operator"])?;
+            options.arity(1, 1)?;
+            global.registry()?;
+            let name = &options.positionals[0];
+            let tracked = options.get("tracked-operator").is_some();
+            if tracked
+                && (global.kind != "human"
+                    || name.is_empty()
+                    || name.len() > 128
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._:@-".contains(&b)))
+            {
+                return Err(Failure::usage(
+                    "the tracked-skills operator grant requires a valid human actor ID",
+                ));
+            }
+            let t = time::OffsetDateTime::now_utc();
+            let created = format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                t.year(),
+                u8::from(t.month()),
+                t.day(),
+                t.hour(),
+                t.minute(),
+                t.second()
+            );
+            let output = options.require("token-file")?;
+            access_tokens::mint_to_file(
+                std::path::Path::new(global.store()?),
+                name,
+                &global.kind,
+                tracked,
+                &created,
+                std::path::Path::new(output),
+            )
+            .map_err(Failure::io)?;
+            Ok(Some(json!({"token_file": output, "actor": name})))
+        }
+        "revoke" => {
+            let options = Options::parse(args, &[], &[])?;
+            options.arity(1, 1)?;
+            global.registry()?;
+            let count = access_tokens::revoke(
+                std::path::Path::new(global.store()?),
+                &options.positionals[0],
+            )
+            .map_err(Failure::io)?;
+            Ok(Some(json!({"revoked": count})))
+        }
+        _ => command(global, cmd, args).map(Some),
+    }
+}
+
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -497,14 +611,25 @@ fn main() -> ExitCode {
         println!("skillstore-rust {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    match parse_global(&args).and_then(|(global, cmd, args)| command(&global, cmd, args)) {
-        Ok(result) => {
+    let result = parse_global(&args).and_then(|(global, cmd, args)| {
+        #[cfg(target_os = "linux")]
+        {
+            native_special(&global, cmd, args)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            command(&global, cmd, args).map(Some)
+        }
+    });
+    match result {
+        Ok(Some(result)) => {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&result).expect("an owned JSON value serializes")
             );
             ExitCode::SUCCESS
         }
+        Ok(None) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{}", error.payload());
             ExitCode::from(error.status)

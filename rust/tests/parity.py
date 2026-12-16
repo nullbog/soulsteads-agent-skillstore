@@ -2,6 +2,7 @@
 """Use the Python implementation as an oracle for the first Rust port slice."""
 from __future__ import annotations
 
+import base64
 import fcntl
 import hashlib
 import json
@@ -10,17 +11,19 @@ import re
 import stat
 from pathlib import Path
 import random
+import select
 import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
 import unicodedata
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from skillstore import package
-from skillstore.errors import IntegrityError, UsageError, ValidationFailed
+from skillstore.errors import IntegrityError, PermissionDenied, UsageError, ValidationFailed
 from skillstore.install import Installation
 from skillstore.store import LocalStore, _entry_hash, make_actor
 
@@ -110,6 +113,121 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
         registry.withdraw("demo", "1.0.0", make_actor("reviewer"), "Withdrawn fixture")
         assert_same_release()
+
+
+def native_transports_parity(driver: Path) -> None:
+    from skillstore import mcp
+    from skillstore.agent_library import AgentLibrary
+    from skillstore.remote import RemoteStore
+    from skillstore.server import add_token
+
+    cli = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-transports-") as temp:
+        base = Path(temp)
+        root = base / "registry"
+        local = LocalStore.init(root, ["reviewer"])
+        old_agent = add_token(root, "fixture-agent", "agent")
+        reviewer = add_token(root, "reviewer")
+        operator = add_token(root, "operator", tracked_operator=True)
+        token_file = base / "native-token"
+        token_run = subprocess.run(
+            [str(cli), "--store", str(root), "token", "foreign-agent", "--token-file", str(token_file)],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        assert json.loads(token_run.stdout) == {"token_file": str(token_file), "actor": "foreign-agent"}
+        native_token = token_file.read_text().strip()
+        assert native_token not in token_run.stdout and not token_run.stderr
+        assert native_token not in (root / "access/tokens.json").read_text()
+        assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+        files = {"SKILL.md": (b"---\nname: fixture\ndescription: Transport fixture\n---\nBody\n", False)}
+        packed = package.pack(files)
+        private = AgentLibrary(local, {"actor": "fixture-agent", "kind": "agent", "authenticated": True})
+        revision = private.tracked_save(base64.b64encode(packed).decode(), 0)
+        ticket = private.tracked_submit("fixture", 1, "1.1.0")
+        with subprocess.Popen(
+            [str(cli), "--store", str(root), "serve", "--port", "0", "--private-read"],
+            text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        ) as listener:
+            try:
+                assert select.select([listener.stderr], [], [], 10)[0], "native HTTP did not start"
+                line = listener.stderr.readline().strip()
+                assert line.startswith("Skillstore Rust listening on http://127.0.0.1:"), line
+                url = line.split()[-1]
+                with urllib.request.urlopen(url + "/v1/health", timeout=5) as response:
+                    assert response.headers["Cache-Control"] == "no-store"
+                    assert json.load(response)["store_id"] == local.config()["store_id"]
+                with urllib.request.urlopen(url + "/ui/app.js", timeout=5) as response:
+                    assert response.headers["X-Content-Type-Options"] == "nosniff"
+                    assert response.read() == (ROOT / "src/skillstore/web_assets/app.js").read_bytes()
+
+                def denied(op):
+                    try:
+                        op()
+                    except PermissionDenied:
+                        return
+                    raise AssertionError("native HTTP unexpectedly allowed the scoped operation")
+
+                denied(lambda: RemoteStore(url).list_skills())
+                agent = RemoteStore(url, old_agent)
+                other = RemoteStore(url, native_token)
+                review = RemoteStore(url, reviewer)
+                admin = RemoteStore(url, operator)
+                assert agent._call("tracked_list") == [revision]
+                assert agent._call("tracked_history", name="fixture") == [revision]
+                assert agent._call("tracked_access") == {"own": True, "operate": False, "review": False}
+                denied(lambda: other._call("tracked_list", owner="fixture-agent"))
+                denied(lambda: agent._call("tracked_reviews"))
+                denied(lambda: review._call("tracked_owners"))
+                assert admin._call("tracked_owners") == ["fixture-agent"]
+                assert admin._call("tracked_list", owner="fixture-agent") == [revision]
+                assert review._call("tracked_reviews") == [ticket]
+                assert review._call("tracked_review_context", id=ticket["id"])["comparison"] is None
+                submitted = agent.submit(packed, "1.0.0", source={"type": "source", "uri": "https://example.org/fixture", "revision": "native"})
+                assert submitted["provenance"]["submitted_by"] == {"actor": "fixture-agent", "kind": "agent", "authenticated": True}
+                denied(lambda: agent.review("fixture", "1.0.0", "approve", note="forbidden"))
+                approved = review.review("fixture", "1.0.0", "approve", note="Reviewed")
+                assert approved["review"]["authenticated"] is True and approved["review"]["reviewer"] == "reviewer"
+                assert agent.list_skills() == local.list_skills()
+                assert package.unpack(agent.package("fixture", "1.0.0")) == files
+                assert review._call("tracked_review_context", id=ticket["id"])["comparison"]["base"]["version"] == "1.0.0"
+                assert local.verify()["ok"]
+                assert other.info()["store_id"] == local.config()["store_id"]
+                subprocess.run(
+                    [str(cli), "--store", str(root), "revoke", "foreign-agent"],
+                    capture_output=True, text=True, check=True, timeout=30,
+                )
+                denied(other.info)
+            finally:
+                listener.terminate()
+                listener.wait(timeout=10)
+
+        target = base / "mcp-target"
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "skillstore_search", "arguments": {"query": "fixture"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "skillstore_install", "arguments": {"name": "fixture", "version": "1.0.0"}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "skillstore_status", "arguments": {}}},
+        ]
+        output = subprocess.run(
+            [str(cli), "--store", str(root), "mcp", "--target", str(target)],
+            input="".join(json.dumps(row) + "\n" for row in requests),
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        assert not output.stderr
+        rows = [json.loads(line) for line in output.stdout.splitlines()]
+        assert [row["id"] for row in rows] == [1, 2, 3, 4, 5]
+        assert rows[0]["result"]["protocolVersion"] == "2025-11-25"
+        assert rows[1]["result"]["tools"] == mcp.available_tools(None)
+        def content(index):
+            result = rows[index]["result"]
+            assert result["isError"] is False, result
+            return json.loads(result["content"][0]["text"])
+        assert content(2) == local.list_skills("fixture")
+        assert content(3)["version"] == "1.0.0"
+        assert content(4) == Installation(target).status(recover=False)
+        assert package.read_tree(target / "fixture") == files
 
 
 def candidate_cli_workflow(driver: Path) -> None:
@@ -999,6 +1117,8 @@ def main() -> None:
     print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
     if sys.platform.startswith("linux") and os.geteuid() != 0:
         if driver.with_name("skillstore-rust").is_file():
+            native_transports_parity(driver)
+            print("PASS: native private HTTP and MCP stdio interoperate with the Python client and state")
             candidate_cli_workflow(driver)
             print("PASS: native candidate CLI lifecycle with Python verification")
         managed_install_parity(driver)

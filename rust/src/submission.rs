@@ -201,6 +201,7 @@ pub fn prepare(
         version,
         actor,
         "human",
+        false,
         json!({"type": "unspecified"}),
         "",
     )
@@ -212,6 +213,7 @@ fn prepare_inner(
     version: &str,
     actor: &str,
     actor_kind: &str,
+    authenticated: bool,
     source: Value,
     changelog: &str,
 ) -> Result<Value, PrepareError> {
@@ -281,7 +283,7 @@ fn prepare_inner(
         "files": manifest(&files), "changelog": changelog,
         "provenance": {
             "store_id": store_id,
-            "submitted_by": {"actor": actor, "kind": actor_kind, "authenticated": false},
+            "submitted_by": {"actor": actor, "kind": actor_kind, "authenticated": authenticated},
             "submitted_at": time, "source": source, "origin": {"type": "submission"},
         },
         "validation": validation, "review": null, "withdrawal": null,
@@ -789,6 +791,42 @@ pub fn decide(
     decision: &str,
     note: &str,
 ) -> Result<Value, PrepareError> {
+    decide_inner(root_path, name, version, who, kind, false, decision, note)
+}
+
+pub(crate) fn decide_http(
+    root_path: impl AsRef<Path>,
+    name: &str,
+    version: &str,
+    actor: &crate::access_tokens::Actor,
+    decision: &str,
+    note: &str,
+) -> Result<Value, PrepareError> {
+    if !actor.authenticated {
+        return Err(PrepareError::Refused("access token is not authenticated"));
+    }
+    decide_inner(
+        root_path,
+        name,
+        version,
+        &actor.actor,
+        &actor.kind,
+        true,
+        decision,
+        note,
+    )
+}
+
+fn decide_inner(
+    root_path: impl AsRef<Path>,
+    name: &str,
+    version: &str,
+    who: &str,
+    kind: &str,
+    authenticated: bool,
+    decision: &str,
+    note: &str,
+) -> Result<Value, PrepareError> {
     use crate::metadata_journal::MetadataJournal;
     if !matches!(decision, "approve" | "reject" | "withdraw") {
         return Err(PrepareError::Refused(
@@ -859,7 +897,7 @@ pub fn decide(
             "review record does not match the registry or requested release",
         ));
     }
-    let actor = json!({"actor": who, "kind": kind, "authenticated": false});
+    let actor = json!({"actor": who, "kind": kind, "authenticated": authenticated});
     let now = timestamp();
     let policy = &config["policy"];
     let (result, archive_checked) = if decision == "withdraw" {
@@ -918,8 +956,55 @@ pub fn submit_local(
     source: Value,
     changelog: &str,
 ) -> Result<Value, PrepareError> {
+    submit_inner(
+        root, archive, version, actor, actor_kind, false, source, changelog,
+    )
+}
+
+pub(crate) fn submit_http(
+    root: impl AsRef<Path>,
+    archive: &[u8],
+    version: &str,
+    actor: &crate::access_tokens::Actor,
+    source: Value,
+    changelog: &str,
+) -> Result<Value, PrepareError> {
+    if !actor.authenticated {
+        return Err(PrepareError::Refused("access token is not authenticated"));
+    }
+    submit_inner(
+        root,
+        archive,
+        version,
+        &actor.actor,
+        &actor.kind,
+        true,
+        source,
+        changelog,
+    )
+}
+
+fn submit_inner(
+    root: impl AsRef<Path>,
+    archive: &[u8],
+    version: &str,
+    actor: &str,
+    actor_kind: &str,
+    authenticated: bool,
+    source: Value,
+    changelog: &str,
+) -> Result<Value, PrepareError> {
     let root = root.as_ref();
-    let planned = prepare_inner(root, archive, version, actor, actor_kind, source, changelog)?;
+    let planned = prepare_inner(
+        root,
+        archive,
+        version,
+        actor,
+        actor_kind,
+        authenticated,
+        source,
+        changelog,
+    )?;
     let name = planned["name"]
         .as_str()
         .ok_or(PrepareError::Refused("planned release is missing its name"))?;

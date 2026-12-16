@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Agent Skillstore</title>
+  <g fill="none" stroke="#f472b6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14.69 50.17 L49.31 50.17 C51.22 50.17 52.77 48.63 52.77 46.71 L52.77 17.29 C52.77 15.37 51.22 13.83 49.31 13.83 L14.69 13.83 C12.78 13.83 11.23 15.37 11.23 17.29 L11.23 46.71 C11.23 48.63 12.78 50.17 14.69 50.17 Z" stroke-width="3.10"/>
+    <path d="M25.08 50.17 L25.08 13.83" stroke-width="3.10"/>
+    <path d="M32.00 24.21 L45.85 24.21" stroke-width="3.10"/>
+    <path d="M32.00 32.87 L45.85 32.87" stroke-width="3.10"/>
+  </g>
+</svg>

@@ -65,8 +65,12 @@ The local candidate supports registry initialization, package validation,
 catalog search, release inspection and diffs, submit/review/withdraw,
 audit and integrity checks, proposal reads, target planning, and external-state
 install/preview/status/session/uninstall/rollback. Proposal policy helpers do
-not yet persist Rust-created proposals. HTTP, MCP, remote credentials, tracked
-libraries, backup/restore and release/service qualification remain open.
+not yet persist Rust-created proposals. The Linux loopback service now serves
+the existing web client and supports token-authenticated global reads and
+submit/review/withdraw, plus scoped reads of Python-created private libraries.
+Native JSONL MCP supports the seven ordinary local tools. Streamable HTTP MCP,
+the Rust remote client and TLS, MCP contribution/backup tools, private-library
+writes, backup/restore and release/service qualification remain open.
 
 ## Run the current checks
 

@@ -8,16 +8,22 @@ description = "Side-by-side Rust port of Soulsteads Agent Skillstore"
 
 [dependencies]
 flate2 = "1"
+base64 = "0.22"
 regex = "1"
 yaml-rust2 = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "macros"] }
 tar = { version = "0.4", default-features = false }
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 getrandom = "0.3"
+rusqlite = { version = "=0.38.0", features = ["bundled", "limits"] }
 time = "0.3"
 rustix = { version = "1", features = ["process"] }
 

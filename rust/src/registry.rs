@@ -270,11 +270,14 @@ fn proposal_records(root: &OwnedFd) -> Result<Vec<Value>, RegistryError> {
     Ok(result)
 }
 
+fn proposal_id_valid(id: &str) -> bool {
+    id.len() <= 255
+        && id.chars().any(char::is_alphanumeric)
+        && id.chars().all(|c| c == '-' || c.is_alphanumeric())
+}
+
 fn proposal_tree(root: &OwnedFd, id: &str) -> Result<(Value, crate::package::Tree), RegistryError> {
-    if id.len() > 255
-        || !id.chars().any(char::is_alphanumeric)
-        || !id.chars().all(|c| c == '-' || c.is_alphanumeric())
-    {
+    if !proposal_id_valid(id) {
         return Err(RegistryError::InvalidName);
     }
     let proposals = directory_at(root, "proposals", "proposals")?;
@@ -393,6 +396,48 @@ impl Registry {
                 return Ok(entries.split_off(entries.len().saturating_sub(limit)));
             }
             Ok(entries)
+        })
+    }
+
+    pub fn info(&self, location: &str, version: &str) -> Result<Value, RegistryError> {
+        self.with_read_lock(|root| {
+            let config = object_at(root, "store.json")?;
+            let count = match directory_at(root, "skills", "skills") {
+                Ok(skills) => {
+                    let mut count = 0;
+                    for row in fs::Dir::read_from(&skills).map_err(|e| access_error("skills", e))? {
+                        let row = row.map_err(|e| access_error("skill", e))?;
+                        if !row.file_name().to_bytes().starts_with(b".")
+                            && optional_directory_at(&skills, row.file_name())?.is_some()
+                        {
+                            count += 1;
+                        }
+                    }
+                    count
+                }
+                Err(RegistryError::NotFound(_)) => 0,
+                Err(err) => return Err(err),
+            };
+            Ok(json!({
+                "store_id": config["store_id"], "format": config["format"], "location": location,
+                "created_at": config["created_at"], "policy": config["policy"], "skills": count,
+                "server_version": version,
+            }))
+        })
+    }
+
+    pub fn proposal(&self, id: &str) -> Result<Value, RegistryError> {
+        self.with_read_lock(|root| {
+            if !proposal_id_valid(id) {
+                return Err(RegistryError::InvalidName);
+            }
+            let proposals = directory_at(root, "proposals", "proposals")?;
+            let dir = directory_at(&proposals, id, "proposal")?;
+            let record = object_at(&dir, "proposal.json")?;
+            if record["id"].as_str() != Some(id) {
+                return Err(RegistryError::InvalidRecord("proposal.json"));
+            }
+            Ok(record)
         })
     }
 

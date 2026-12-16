@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skillstore</title>
+  <link rel="icon" type="image/svg+xml" href="/ui/favicon.svg">
+  <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/app.js" defer></script>
+</head>
+<body>
+  <a class="documentation-link" href="https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/usage.md" rel="noreferrer">Documentation</a>
+  <a class="skip-link" href="#workspace">Skip to workspace</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><img class="mark" src="/ui/favicon.svg" width="46" height="46" alt=""><div><small>SOULSTEADS</small><h1>Skillstore</h1></div></div>
+      <button id="disconnect" type="button" hidden>Disconnect</button>
+    </div>
+  </header>
+  <main id="workspace" class="workspace" tabindex="-1">
+    <section id="connect-panel" class="panel welcome">
+      <p class="eyebrow">SKILL REGISTRY</p>
+      <h2>Connect to your registry</h2>
+      <p>Browse skill releases, review submissions, and inspect activity. Your token is not saved.</p>
+      <form id="connect">
+        <label for="token">Skillstore access token</label>
+        <input id="token" type="password" autocomplete="off" required>
+        <button id="submit" type="submit" disabled>Connect</button>
+      </form>
+      <noscript><p>JavaScript is required to manage the registry.</p></noscript>
+    </section>
+    <nav id="tabs" aria-label="Registry sections" hidden>
+      <button data-section="catalog" aria-pressed="true">Global catalog</button>
+      <button data-section="administration" aria-pressed="false" hidden>Administration</button>
+      <button data-section="tracked" aria-pressed="false" hidden>Agent skills</button>
+      <button data-section="tracked-review" aria-pressed="false" hidden>Skill review</button>
+      <button data-section="proposals" aria-pressed="false">Proposals</button>
+      <button data-section="activity" aria-pressed="false">Activity</button>
+      <button data-section="registry" aria-pressed="false">Registry</button>
+    </nav>
+    <div class="workspace-content">
+      <p id="status" role="status"></p>
+      <section id="view" aria-label="Registry content"></section>
+    </div>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="dialog-header"><h2 id="detail-title"></h2><button type="button" id="close">Close</button></div>
+    <div id="detail-content"></div>
+    <p id="detail-status" role="status"></p>
+  </dialog>
+</body>
+</html>

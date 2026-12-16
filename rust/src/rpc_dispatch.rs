@@ -180,6 +180,7 @@ impl From<crate::submission::PrepareError> for RpcError {
         let text = err.to_string();
         match err {
             P::BadPackage(_) => Self::new(422, "validation_failed", text),
+            P::NotFound(_) => Self::new(404, "not_found", text),
             P::Proposal(cause) => {
                 use crate::proposal_policy::ProposalError as P2;
                 match *cause {

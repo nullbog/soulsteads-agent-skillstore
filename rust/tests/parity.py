@@ -331,6 +331,37 @@ def native_transports_parity(driver: Path) -> None:
         assert package.read_tree(target / "fixture") == files
 
 
+def cli_diagnostics_parity(driver: Path) -> None:
+    native = driver.with_name("skillstore-rust")
+    python = [sys.executable, "-B", "-m", "skillstore"]
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    with tempfile.TemporaryDirectory(prefix="skillstore-cli-diagnostics-") as temp:
+        base = Path(temp)
+        root = base / "registry"
+        LocalStore.init(root, ["reviewer"])
+        store = ["--store", str(root)]
+        for args in (
+            ["validate", str(base / "missing-directory")],
+            [*store, "review", "missing", "1.0.0", "approve", "--note", "Fixture"],
+            [*store, "withdraw", "missing", "1.0.0", "--reason", "Fixture"],
+        ):
+            results = [subprocess.run([*entry, *args], env=env, capture_output=True,
+                                      text=True, timeout=10) for entry in (python, [str(native)])]
+            old, port = results
+            assert old.returncode == port.returncode and not old.stdout and not port.stdout
+            assert json.loads(old.stderr) == json.loads(port.stderr)
+        for args in (
+            ["init", str(base / "not-created")],
+            [*store, "search", "--bogus"],
+        ):
+            for entry in (python, [str(native)]):
+                result = subprocess.run([*entry, *args], env=env, capture_output=True,
+                                        text=True, timeout=10)
+                assert result.returncode == 2 and not result.stdout
+                assert "error:" in result.stderr and "soulsteads-skillstore" in result.stderr
+        assert not (base / "not-created").exists()
+
+
 def private_listener_parity(driver: Path) -> None:
     from skillstore.errors import PermissionDenied
     from skillstore.remote import RemoteStore
@@ -1543,6 +1574,8 @@ def main() -> None:
             print("PASS: opt-in MCP contribution and backup work, and the service dry-run is private and loopback-only")
             candidate_cli_workflow(driver)
             print("PASS: native candidate CLI lifecycle with Python verification")
+            cli_diagnostics_parity(driver)
+            print("PASS: common CLI usage and missing-package/skill diagnostics match Python")
             native_reopen_and_migration(driver)
             print("PASS: CLI replays authentic interrupted journals, adopts safe roots, and migrates legacy targets")
         managed_install_parity(driver)

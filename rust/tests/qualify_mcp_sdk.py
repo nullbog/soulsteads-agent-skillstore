@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Exercise both native transports from the independent official Python MCP client."""
+import argparse
+import asyncio
+import base64
+from contextlib import contextmanager
+from datetime import timedelta
+import json
+import os
+from pathlib import Path
+import selectors
+import subprocess
+import sys
+import tempfile
+
+import httpx
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+from skillstore import package, mcp_skills
+from skillstore.server import add_token
+from skillstore.store import LocalStore, make_actor
+
+
+@contextmanager
+def serve_http(cli, root):
+    command = [cli, "--store", str(root), "serve-mcp", "--port", "0", "--skills"]
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                          text=True) as listener:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(listener.stderr, selectors.EVENT_READ)
+                assert selector.select(10), "MCP listener did not start"
+                line = listener.stderr.readline().strip()
+            assert line.startswith("Skillstore Rust MCP listening on http://127.0.0.1:"), line
+            yield line.split()[-1]
+        finally:
+            listener.terminate()
+            try:
+                listener.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                listener.kill()
+                listener.wait(timeout=5)
+
+
+async def stdio(cli, root, work, reviewed):
+    # Reuse the real client's lifecycle and JSONL framing, not handwritten requests.
+    config = StdioServerParameters(command=cli, args=["--store", str(root), "mcp", "--target", str(work)],
+                                   env={"PATH": os.environ["PATH"], "HOME": str(work.parent)})
+    async with stdio_client(config) as (read, write):
+        async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=7)) as session:
+            assert (await session.initialize()).capabilities.tools is not None
+            listing = {item.name for item in (await session.list_tools()).tools}
+            assert {"skillstore_install", "skillstore_preview", "skillstore_search", "skillstore_status"} <= listing
+            found = await session.call_tool("skillstore_inspect", {"name": "mcp-fixture", "version": "1.0.0"})
+            assert not found.isError and json.loads(found.content[0].text) == reviewed
+            installed = await session.call_tool("skillstore_install", {"name": "mcp-fixture", "version": "1.0.0"})
+            assert not installed.isError and (work / "mcp-fixture/SKILL.md").is_file()
+
+
+async def http(url, token, store, reviewed):
+    async with httpx.AsyncClient(timeout=7, trust_env=False) as client:
+        response = await client.post(url, headers={"Accept": "application/json, text/event-stream"},
+                                     json={"jsonrpc": "2.0", "method": "ping", "id": 1})
+        assert response.status_code == 401 and response.headers["www-authenticate"] == "Bearer"
+    async with httpx.AsyncClient(headers={"Authorization": "Bearer " + token}, timeout=7,
+                                 trust_env=False) as client:
+        async with streamable_http_client(url, http_client=client) as (read, write, _):
+            async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=7)) as session:
+                info = await session.initialize()
+                assert info.capabilities.tools is not None
+                tools = {item.name for item in (await session.list_tools()).tools}
+                assert tools == {"skillstore_search", "skillstore_inspect"}
+                report = await session.call_tool("skillstore_inspect", {"name": "mcp-fixture", "version": "1.0.0"})
+                assert not report.isError and json.loads(report.content[0].text) == reviewed
+        # Skills is a discovery-version extension. The currently pinned
+        # Python SDK negotiates legacy 2025-11-25, so check the extension
+        # separately using its standard modern request headers and metadata.
+        protocol = "2026-07-28"
+
+        async def modern(method, **params):
+            metadata = {"io.modelcontextprotocol/protocolVersion": protocol,
+                        "io.modelcontextprotocol/clientCapabilities": {}}
+            headers = {"Mcp-Method": method, "MCP-Protocol-Version": protocol,
+                       "Accept": "application/json, text/event-stream"}
+            if "uri" in params:
+                headers["Mcp-Name"] = params["uri"]
+            r = await client.post(url, headers=headers,
+                                  json={"jsonrpc": "2.0", "id": 1, "method": method,
+                                        "params": {**params, "_meta": metadata}})
+            r.raise_for_status()
+            if r.headers.get("content-type", "").startswith("text/event-stream"):
+                packet = json.loads(next(line[5:].strip() for line in r.text.splitlines()
+                                         if line.startswith("data:")))
+            else:
+                packet = r.json()
+            return packet["result"]
+
+        discovery = await modern("server/discover")
+        assert mcp_skills.EXTENSION in discovery["capabilities"]["extensions"]
+        expected = mcp_skills.call(store, "resources/list", {})["resources"]
+        observed = (await modern("resources/list"))["resources"]
+        assert observed == expected
+        blob_uri = next(resource["uri"] for resource in observed if resource["uri"].endswith("example.wasm"))
+        resource = (await modern("resources/read", uri=blob_uri))["contents"][0]
+        assert resource["mimeType"] == "application/wasm"
+        assert base64.b64decode(resource["blob"]) == b"\x00asm\x01\x00\x00\x00"
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--skillstore", required=True, type=Path)
+    p.add_argument("--transport", choices=["stdio", "http", "both"], default="both")
+    args = p.parse_args()
+    native = str(args.skillstore.resolve(strict=True))
+    with tempfile.TemporaryDirectory(prefix="skillstore-mcp-sdk-fixture-") as folder:
+        base = Path(folder).resolve()
+        store = LocalStore.init(base / "registry", ["reviewer"])
+        skill = {"SKILL.md": (b"---\nname: mcp-fixture\ndescription: Real client fixture.\n---\nBody\n", False),
+                 "assets/example.wasm": (b"\x00asm\x01\x00\x00\x00", False)}
+        store.submit(package.pack(skill), "1.0.0", make_actor("author"))
+        reviewed = store.review("mcp-fixture", "1.0.0", "approve", make_actor("reviewer"))
+        if args.transport in ("stdio", "both"):
+            asyncio.run(stdio(native, store.root, base / "target", reviewed))
+            print("PASS: official Python MCP client completed the native stdio lifecycle")
+        if args.transport in ("http", "both"):
+            token = add_token(store.root, "mcp-reader", "agent")
+            with serve_http(native, store.root) as url:
+                asyncio.run(http(url, token, store, reviewed))
+            print("PASS: official Python MCP client negotiated authenticated native Streamable HTTP and read a binary resource")
+
+
+if __name__ == "__main__":
+    main()

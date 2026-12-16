@@ -33,6 +33,7 @@ const PRIVATE_FILE: Mode = Mode::from_bits_retain(0o600);
 #[derive(Debug)]
 pub enum PrepareError {
     Refused(&'static str),
+    NotFound(String),
     Io(&'static str, std::io::Error),
     PublishedButNotSynced(std::io::Error),
     BadPackage(crate::package::PackageError),
@@ -51,6 +52,7 @@ impl fmt::Display for PrepareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(reason) => f.write_str(reason),
+            Self::NotFound(reason) => f.write_str(reason),
             Self::Io(phase, err) => write!(f, "could not {phase}: {err}"),
             Self::PublishedButNotSynced(err) => write!(f, "submit intent is visible but durability could not be confirmed: {err}; inspect and recover before retrying"),
             Self::BadPackage(err) => fmt::Display::fmt(err, f),
@@ -880,8 +882,16 @@ fn decide_inner(
     )?)
     .map_err(PrepareError::Json)?;
     let parent = versions_at(&root, name, false)?
-        .ok_or(PrepareError::Refused("review has no release parent"))?;
-    let dir = open_dir(&parent, version).map_err(phase("open release for review"))?;
+        .ok_or_else(|| PrepareError::NotFound(format!("no skill named '{name}' in the store")))?;
+    let dir = match open_dir(&parent, version) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) => {
+            return Err(PrepareError::NotFound(format!(
+                "skill '{name}' has no version {version}"
+            )))
+        }
+        Err(err) => return Err(phase("open release for review")(err)),
+    };
     let release = crate::audit_log::strict_json(&read_bounded(
         private_regular(&dir, "release.json")?,
         MAX_METADATA,

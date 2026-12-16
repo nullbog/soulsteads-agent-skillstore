@@ -92,10 +92,18 @@ fn uri_path(path: &str) -> String {
 }
 
 fn mime(path: &str) -> &'static str {
-    let extension = path
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .unwrap_or_default();
+    // Like Python's mimetypes, a recognized compression suffix does not
+    // replace the underlying type. Resource data itself is never decompressed.
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let mut extension = file.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    if matches!(extension, "gz" | "bz2" | "xz" | "br" | "Z") {
+        extension = file
+            .rsplit_once('.')
+            .and_then(|(before, _)| before.rsplit_once('.'))
+            .map(|(_, ext)| ext)
+            .unwrap_or("");
+    }
+    let extension = extension.to_ascii_lowercase();
     match extension.as_str() {
         "md" | "markdown" => "text/markdown",
         "txt" => "text/plain",
@@ -112,7 +120,34 @@ fn mime(path: &str) -> &'static str {
         "yaml" | "yml" => "application/yaml",
         "toml" => "application/toml",
         "xml" => "application/xml",
-        "svg" => "image/svg+xml",
+        "svg" | "svgz" => "image/svg+xml",
+        "ico" => "image/vnd.microsoft.icon",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "wasm" => "application/wasm",
+        "sql" => "application/sql",
+        "tex" => "text/x-tex",
+        "rtf" => "application/rtf",
+        "tar" | "tgz" | "tbz2" | "txz" | "taz" => "application/x-tar",
+        "gz" => "application/gzip",
+        "zst" => "application/zstd",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/x-wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "epub" => "application/epub+zip",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "eml" => "message/rfc822",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
@@ -602,6 +637,22 @@ mod tests {
 
     fn select(uri: &str) -> Map<String, Value> {
         Map::from_iter([("uri".into(), Value::String(uri.into()))])
+    }
+
+    #[test]
+    fn recognizes_common_resource_types_without_decompressing_them() {
+        for (path, mime_type) in [
+            ("docs/manual.epub", "application/epub+zip"),
+            ("docs/nested/archive.tar.gz", "application/x-tar"),
+            ("docs/short.tgz", "application/x-tar"),
+            ("assets/icon.SVGZ", "image/svg+xml"),
+            ("assets/header.woff2", "font/woff2"),
+            ("assets/fixture.WASM", "application/wasm"),
+            ("assets/archive.gz", "application/octet-stream"),
+            ("docs.v1/README", "application/octet-stream"),
+        ] {
+            assert_eq!(mime(path), mime_type, "{path}");
+        }
     }
 
     #[test]

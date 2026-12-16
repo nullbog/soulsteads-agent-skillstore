@@ -36,6 +36,9 @@ impl Failure {
     fn usage(message: impl Into<String>) -> Self {
         Self::new("usage_error", 64, message)
     }
+    fn syntax(message: impl Into<String>) -> Self {
+        Self::new("cli_syntax", 2, message)
+    }
     fn io(error: impl std::fmt::Display) -> Self {
         Self::new("io_or_data_error", 1, error.to_string())
     }
@@ -100,6 +103,7 @@ impl From<skillstore_port::submission::PrepareError> for Failure {
         let msg = err.to_string();
         match err {
             P::BadPackage(_) => Self::new("validation_failed", 2, msg),
+            P::NotFound(_) => Self::new("not_found", 7, msg),
             P::Proposal(cause) => {
                 use skillstore_port::proposal_policy::ProposalError as P2;
                 match *cause {
@@ -205,7 +209,9 @@ impl Options {
                                 .get(idx)
                                 .filter(|arg| !arg.starts_with("--"))
                                 .ok_or_else(|| {
-                                    Failure::usage(format!("--{key} requires a value"))
+                                    Failure::syntax(format!(
+                                        "argument --{key}: expected one argument"
+                                    ))
                                 })?;
                             idx += 1;
                             v.to_owned()
@@ -213,7 +219,7 @@ impl Options {
                     } else if toggles.contains(&key) && inline.is_none() {
                         "true".into()
                     } else {
-                        return Err(Failure::usage(format!("unrecognized option --{key}")));
+                        return Err(Failure::syntax(format!("unrecognized arguments: {raw}")));
                     };
                     result.values.entry(key.into()).or_default().push(value);
                     continue;
@@ -227,7 +233,7 @@ impl Options {
         if (minimum..=maximum).contains(&self.positionals.len()) {
             Ok(())
         } else {
-            Err(Failure::usage("incorrect number of positional arguments"))
+            Err(Failure::syntax("incorrect number of positional arguments"))
         }
     }
 }
@@ -328,6 +334,26 @@ fn parse_global(args: &[String]) -> Result<(Global, &str, &[String])> {
     ))
 }
 
+fn read_cli_tree(path: &str) -> Result<package::Tree> {
+    use package_tree::TreeError;
+    package_tree::read_tree(path).map_err(|error| {
+        let message = match error {
+            TreeError::Io(ref io)
+                if matches!(
+                    io.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                format!("{path} is not a directory")
+            }
+            TreeError::Invalid(reason) => reason,
+            other => return Failure::io(other),
+        };
+        let report = json!({"ok": false, "errors": [&message], "warnings": []});
+        Failure::validation(message, report, false)
+    })
+}
+
 fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
     if matches!(
         cmd,
@@ -388,7 +414,7 @@ fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         "validate" => {
             let opts = Options::parse(args, &[], &[])?;
             opts.arity(1, 1)?;
-            let tree = package_tree::read_tree(&opts.positionals[0]).map_err(Failure::io)?;
+            let tree = read_cli_tree(&opts.positionals[0])?;
             let report =
                 validation::validate(tree.iter().map(|(path, file)| (path.as_str(), file)), None);
             if !report.ok {
@@ -466,9 +492,7 @@ fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
                 "this candidate command currently requires Linux or macOS",
             ))
         }
-        _ => Err(Failure::usage(format!(
-            "{cmd} is not available in the Rust candidate yet; use the released Python CLI"
-        ))),
+        _ => Err(Failure::syntax(format!("unknown command: {cmd}"))),
     }
 }
 
@@ -556,7 +580,7 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
                 ),
                 "submit" | "propose" => {
                     let path = if cmd == "submit" { &p[0] } else { &p[1] };
-                    let tree = package_tree::read_tree(path).map_err(Failure::io)?;
+                    let tree = read_cli_tree(path)?;
                     let blob = package::pack(&tree).map_err(Failure::io)?;
                     let package_b64 = skillstore_port::remote_client::encode_package(&blob);
                     if cmd == "submit" {
@@ -589,10 +613,9 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
     }
     match cmd {
         "init" => {
-            let reviewers = opts
-                .values
-                .get("reviewer")
-                .ok_or_else(|| Failure::usage("--reviewer is required"))?;
+            let reviewers = opts.values.get("reviewer").ok_or_else(|| {
+                Failure::syntax("the following arguments are required: --reviewer")
+            })?;
             let mut config = init_cli::init(&p[0], reviewers, &global.actor, &global.kind)
                 .map_err(|err| match err {
                     init::InitError::AlreadyExists | init::InitError::UnsafeParent => {
@@ -608,7 +631,7 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         "submit" => {
             let root = global.store()?;
             let source = json!({"type": "source", "uri": opts.require("source")?, "revision": opts.require("revision")?});
-            let tree = package_tree::read_tree(&p[0]).map_err(Failure::io)?;
+            let tree = read_cli_tree(&p[0])?;
             let archive = package::pack(&tree).map_err(Failure::io)?;
             Ok(submission::submit_local(
                 root,
@@ -639,7 +662,7 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             opts.require("reason")?,
         )?),
         "propose" => {
-            let tree = package_tree::read_tree(&p[1]).map_err(Failure::io)?;
+            let tree = read_cli_tree(&p[1])?;
             let archive = package::pack(&tree).map_err(Failure::io)?;
             let actor = json!({"actor": global.actor,"kind":global.kind,"authenticated":false});
             Ok(skillstore_port::proposal_store::propose(
@@ -930,7 +953,7 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                     None,
                 ),
                 "save" => {
-                    let tree = package_tree::read_tree(&p[0]).map_err(Failure::io)?;
+                    let tree = read_cli_tree(&p[0])?;
                     let archive = package::pack(&tree).map_err(Failure::io)?;
                     let encoded = skillstore_port::remote_client::encode_package(&archive);
                     (
@@ -1277,7 +1300,11 @@ fn main() -> ExitCode {
         }
         Ok(None) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{}", error.payload());
+            if error.code == "cli_syntax" {
+                eprintln!("soulsteads-skillstore: error: {}", error.message);
+            } else {
+                eprintln!("{}", error.payload());
+            }
             ExitCode::from(error.status)
         }
     }

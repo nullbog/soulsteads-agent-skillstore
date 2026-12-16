@@ -438,6 +438,30 @@ def mcp_contribution_and_service_parity(driver: Path) -> None:
         plan = json.loads(service.stdout)
         assert "--private-read" in plan["unit"] and "127.0.0.1" in plan["unit"]
         assert plan["dry_run"] is True and plan["manager_activated"] is False and not Path(plan["path"]).exists()
+        from skillstore import service as py_service
+        import pwd
+        user = pwd.getpwuid(os.getuid()).pw_name
+        environment = {**os.environ, "XDG_CONFIG_HOME": str(config), "HOME": str(hosted_home)}
+        command = [str(cli), "--store", str(root), "service", "install"]
+
+        for mode, options, account in (("user", ["--user"], None), ("system", ["--system", "--run-as", user], user)):
+            with patch.dict(os.environ, environment):
+                expected = py_service.plan_install(str(root), mode, account, str(cli), str(config))
+            checked = subprocess.run(command + options + ["--dry-run"], env=environment,
+                                     capture_output=True, text=True, check=True, timeout=15)
+            report = json.loads(checked.stdout)
+            assert report == {"path": str(expected.path), "unit": expected.unit, "scope": mode,
+                              "dry_run": True, "manager_activated": False}
+        # Write only to a disposable user location and never start a manager.
+        created = subprocess.run(command + ["--user"], env=environment,
+                                 capture_output=True, text=True, check=True, timeout=15)
+        report = json.loads(created.stdout)
+        definition = Path(report["path"])
+        assert definition.is_relative_to(base) and definition.read_text() == report["unit"]
+        assert stat.S_IMODE(definition.stat().st_mode) == 0o600
+        assert not report["dry_run"] and not report["manager_activated"]
+        duplicate = subprocess.run(command + ["--user"], env=environment, capture_output=True, timeout=15)
+        assert duplicate.returncode and definition.read_text() == report["unit"]
 
 
 def candidate_cli_workflow(driver: Path) -> None:
@@ -1086,6 +1110,8 @@ def package_validation_parity(driver: Path) -> None:
          None),
         ({"SKILL.md": (b"---\nfirst: &a {name: a, description: first}\nsecond: &b {name: b, description: second}\n<<: [*a, *b]\nname: first-definition\nname: demo\nmetadata: &m {self: *m}\n1: number\ntrue: overwrite-number\n---\nBody\n", False)}, None),
         ({"SKILL.md": (b"---\nname: demo\ndescription: 1e3\nlicense: 012\ncompatibility: 2026-01-02\n---\nBody\n", False)}, None),
+        ({"SKILL.md": (b"---\nname: demo\ndescription: Fixture\nmetadata: {encoded: !!binary YQ==}\n!!binary Yic=: value\n!!binary AP8K: second\n---\nBody\n", False)}, None),
+        ({"SKILL.md": (b"---\nname: demo\ndescription: !!binary Wmk=\nmetadata:\n  value: !!binary |\n    YWJj\n    ZGVm\n---\nBody\n", False)}, None),
         ({"SKILL.md": (fixed + b"x\n" * 501, False)}, None),
     ]
     with tempfile.TemporaryDirectory(prefix="skillstore-validation-parity-") as temp:

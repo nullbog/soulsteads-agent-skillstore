@@ -6,6 +6,7 @@ on:
       - 'rust/**'
       - 'src/skillstore/**'
       - 'tests/test_management_browser.py'
+      - 'tests/test_git_remote.py'
       - '.github/workflows/rust-parity.yml'
   push:
     branches: [main]
@@ -13,6 +14,7 @@ on:
       - 'rust/**'
       - 'src/skillstore/**'
       - 'tests/test_management_browser.py'
+      - 'tests/test_git_remote.py'
       - '.github/workflows/rust-parity.yml'
 
 permissions:
@@ -44,12 +46,17 @@ jobs:
           cargo test --locked
           cargo build --locked --bins
           python -B tests/parity.py
-      - name: Qualify the isolated native executable with the real MCP SDK
+      - name: Qualify both aliases from the local native archive
         run: |
           set -eu
           scratch="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/rust-skillstore.XXXXXXXX")"
-          install -m 0755 rust/target/debug/skillstore-rust "$scratch/soulsteads-skillstore"
-          python -B scripts/qualify_release.py --skillstore "$scratch/soulsteads-skillstore" --scratch "$scratch"
+          mkdir "$scratch/extracted"
+          bash rust/scripts/package-candidate.sh "$(pwd -P)/rust/target/debug/skillstore-rust" "$scratch"
+          tar -xzf "$scratch/"*.tar.gz -C "$scratch/extracted"
+          bin="$(find "$scratch/extracted" -path '*/bin/soulsteads-skillstore' -type f)"
+          test -n "$bin"
+          "${bin%/*}/skillstore" --version
+          python -B scripts/qualify_release.py --skillstore "$bin" --scratch "$scratch"
       - name: Run existing management journeys against the native service in Chromium
         if: runner.os == 'Linux'
         env:
@@ -61,3 +68,4 @@ jobs:
           export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
           export SKILLSTORE_TEST_NATIVE="$PWD/rust/target/debug/skillstore-rust"
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_management_browser.py
+          PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_git_remote.py -k 'local_checkout or remote_ref_refresh'

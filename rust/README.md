@@ -35,13 +35,17 @@ CI runs the Python comparison suite and the installed-binary qualifier on
 Linux and macOS. The qualifier uses the Python MCP SDK as a client; the Rust
 executable does not invoke Python.
 
-To assemble a local, unshipped Linux test archive from an already built
+To assemble a local, unshipped Linux or macOS test archive from an already built
 executable, pass its absolute path and an existing private output directory to
 `rust/scripts/package-candidate.sh`. It does not install or publish files. The
 optional Hermes adapters are unchanged; the archive does not include the Python
 Skillstore core.
 
-This is not a cutover. Uncommon YAML scalars and exact errors still need
-comparison. Browser behavior, real Hermes-host integration, supported release
-packages, service activation, and a rollback rehearsal using a disposable copy
-of deployed state are separate qualification gates.
+The existing Chromium management suite also runs against the native service.
+To check the optional adapters on a trusted Hermes checkout, run
+`python3 rust/tests/qualify_hermes.py --help`. It uses a disposable profile,
+does not contact a model, and requires Hermes without Python Skillstore.
+
+This is not a cutover. Exact diagnostics and unsupported YAML edge cases,
+release installation from supported packages, and rollback rehearsals on
+representative existing data remain qualification gates.

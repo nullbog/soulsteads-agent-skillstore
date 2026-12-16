@@ -220,7 +220,7 @@ fn systemd(store: &Path, executable: &Path, account: Option<&str>) -> Result<Str
     Ok(format!("[Unit]\nDescription=Soulsteads Agent Skillstore private registry listener\nAfter=network.target\n\n[Service]\nType=simple\n{user}ExecStart={command}\nRestart=on-failure\nRestartSec=5s\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy={target}\n"))
 }
 
-fn launchd(store: &Path, executable: &Path) -> Result<String, ServiceError> {
+fn launchd(store: &Path, executable: &Path, account: Option<&str>) -> Result<String, ServiceError> {
     let mut argv = String::new();
     for arg in args(store, executable)? {
         if arg.contains(['\u{fffe}', '\u{ffff}']) {
@@ -234,7 +234,11 @@ fn launchd(store: &Path, executable: &Path) -> Result<String, ServiceError> {
             .replace('>', "&gt;");
         argv.push_str(&format!("\t\t<string>{escaped}</string>\n"));
     }
-    Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>{LAUNCHD_LABEL}</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{argv}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>Umask</key>\n\t<integer>63</integer>\n</dict>\n</plist>\n"))
+    let user_name = account.map_or_else(String::new, |name| {
+        // Only local_account's narrow username grammar reaches this renderer.
+        format!("\t<key>UserName</key>\n\t<string>{name}</string>\n")
+    });
+    Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>{LAUNCHD_LABEL}</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{argv}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>Umask</key>\n\t<integer>63</integer>\n{user_name}</dict>\n</plist>\n"))
 }
 
 pub fn plan_install(
@@ -249,19 +253,20 @@ pub fn plan_install(
     if scope == Scope::User && run_as.is_some() {
         return Err(ServiceError::Usage("--run-as is only valid with --system"));
     }
-    // Keep platform selection inert. Mac system LaunchDaemons are outside
-    // this candidate slice; Linux uses the existing systemd destinations.
+    let account = if scope == Scope::System {
+        Some(local_account(run_as)?)
+    } else {
+        None
+    };
     if cfg!(target_os = "macos") {
-        if scope == Scope::System {
-            return Err(ServiceError::Usage(
-                "macOS system service installation is not supported by this candidate",
-            ));
-        }
+        let destination = if scope == Scope::System {
+            PathBuf::from("/Library/LaunchDaemons")
+        } else {
+            home()?.join("Library/LaunchAgents")
+        };
         return Ok(ServicePlan {
-            path: home()?
-                .join("Library/LaunchAgents")
-                .join(format!("{LAUNCHD_LABEL}.plist")),
-            unit: launchd(&registry, &executable)?,
+            path: destination.join(format!("{LAUNCHD_LABEL}.plist")),
+            unit: launchd(&registry, &executable, account)?,
         });
     }
     if !cfg!(target_os = "linux") {
@@ -269,11 +274,7 @@ pub fn plan_install(
             "service install supports Linux and macOS only",
         ));
     }
-    let account = if scope == Scope::System {
-        Some(local_account(run_as)?)
-    } else {
-        None
-    };
+
     let directory = if scope == Scope::System {
         PathBuf::from("/etc/systemd/system")
     } else {
@@ -435,7 +436,7 @@ mod tests {
         let executable = Path::new("/tmp/soulsteads-router");
         assert_eq!(systemd(store, executable, None).unwrap(), "[Unit]\nDescription=Soulsteads Agent Skillstore private registry listener\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=\"/tmp/soulsteads-router\" \"--store\" \"/tmp/store & $$demo%% \\\"v\\\"\" \"serve\" \"--host\" \"127.0.0.1\" \"--port\" \"8765\" \"--private-read\"\nRestart=on-failure\nRestartSec=5s\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=default.target\n");
         assert_eq!(systemd(store, executable, Some("store-user")).unwrap(), "[Unit]\nDescription=Soulsteads Agent Skillstore private registry listener\nAfter=network.target\n\n[Service]\nType=simple\nUser=store-user\nExecStart=\"/tmp/soulsteads-router\" \"--store\" \"/tmp/store & $$demo%% \\\"v\\\"\" \"serve\" \"--host\" \"127.0.0.1\" \"--port\" \"8765\" \"--private-read\"\nRestart=on-failure\nRestartSec=5s\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=multi-user.target\n");
-        assert_eq!(launchd(store, executable).unwrap(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>org.soulsteads.skillstore</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/tmp/soulsteads-router</string>\n\t\t<string>--store</string>\n\t\t<string>/tmp/store &amp; $demo% \"v\"</string>\n\t\t<string>serve</string>\n\t\t<string>--host</string>\n\t\t<string>127.0.0.1</string>\n\t\t<string>--port</string>\n\t\t<string>8765</string>\n\t\t<string>--private-read</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>Umask</key>\n\t<integer>63</integer>\n</dict>\n</plist>\n");
+        assert_eq!(launchd(store, executable, None).unwrap(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>org.soulsteads.skillstore</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/tmp/soulsteads-router</string>\n\t\t<string>--store</string>\n\t\t<string>/tmp/store &amp; $demo% \"v\"</string>\n\t\t<string>serve</string>\n\t\t<string>--host</string>\n\t\t<string>127.0.0.1</string>\n\t\t<string>--port</string>\n\t\t<string>8765</string>\n\t\t<string>--private-read</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>Umask</key>\n\t<integer>63</integer>\n</dict>\n</plist>\n");
     }
 
     #[test]

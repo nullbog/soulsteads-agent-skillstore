@@ -7,6 +7,7 @@
 //! key representations, numeric coercions, and parser diagnostics can differ.
 //! The separate MCP YAML 1.2 projection is not implemented by this reader.
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -24,6 +25,7 @@ const TAG_PREFIX: &str = "tag:yaml.org,2002:";
 enum Atom {
     Str(String),
     Bool(bool),
+    Binary(Vec<u8>),
     Int(i128),
     Float(f64),
     Null,
@@ -77,6 +79,7 @@ impl Frontmatter {
     pub(crate) fn keys(&self) -> impl Iterator<Item = String> + '_ {
         self.root.iter().map(|&(k, _)| match &self.graph[k] {
             Node::Scalar(Atom::Str(s) | Atom::Timestamp(s)) => s.clone(),
+            Node::Scalar(Atom::Binary(v)) => binary_repr(v),
             Node::Scalar(Atom::Bool(v)) => if *v { "True" } else { "False" }.into(),
             Node::Scalar(Atom::Int(v)) => v.to_string(),
             Node::Scalar(Atom::Float(v)) if v.is_nan() => "nan".into(),
@@ -89,6 +92,33 @@ impl Frontmatter {
             _ => unreachable!("only hashable keys survive construction"),
         })
     }
+}
+
+fn binary_repr(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = format!("b{quote}");
+    for &byte in bytes {
+        match byte {
+            b'\\' => out.push_str("\\\\"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b' '..=b'~' => {
+                if char::from(byte) == quote {
+                    out.push('\\');
+                }
+                out.push(char::from(byte));
+            }
+            _ => write!(&mut out, "\\x{byte:02x}").expect("writing to a string cannot fail"),
+        }
+    }
+    out.push(quote);
+    out
 }
 
 fn yaml_error(detail: impl std::fmt::Display) -> String {
@@ -287,9 +317,15 @@ fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Node, 
         "merge" => Atom::Merge,
         "value" => Atom::Value,
         "binary" => {
-            return Err(yaml_error(
-                "explicit binary scalars are not yet supported by the native port",
-            ))
+            if !text.is_ascii() {
+                return Err(yaml_error("failed to convert base64 data into ascii"));
+            }
+            let compact: Vec<_> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+            Atom::Binary(
+                STANDARD
+                    .decode(compact)
+                    .map_err(|_| yaml_error("failed to decode base64 data"))?,
+            )
         }
         other => {
             return Err(yaml_error(format!(
@@ -318,6 +354,7 @@ fn collection(mapping: bool, tag: Option<&Tag>) -> Result<Node, String> {
 enum Key<'a> {
     Str(&'a str),
     Timestamp(&'a str),
+    Binary(&'a [u8]),
     Int(i128),
     Float(u64),
     NaN(Id),
@@ -328,6 +365,7 @@ fn key(node: &Node, id: Id) -> Result<Key<'_>, String> {
         Node::Scalar(Atom::Str(s)) => Key::Str(s),
         Node::Scalar(Atom::Value) => Key::Str("="),
         Node::Scalar(Atom::Timestamp(s)) => Key::Timestamp(s),
+        Node::Scalar(Atom::Binary(v)) => Key::Binary(v),
         Node::Scalar(Atom::Bool(v)) => Key::Int(i128::from(*v)),
         Node::Scalar(Atom::Int(v)) => Key::Int(*v),
         Node::Scalar(Atom::Float(v)) if v.is_nan() => Key::NaN(id),
@@ -669,7 +707,7 @@ mod tests {
             ("metadata: {[a,b]: value}", "unhashable key"),
             ("metadata: &x {<<: *x}", "cyclic mapping merge"),
             ("metadata: {<<: 2}", "expected a mapping"),
-            ("metadata: {x: !!binary YQ==}", "not yet supported"),
+            ("metadata: {x: !!binary YQ}", "failed to decode base64 data"),
         ] {
             let input = format!("---\n{bad}\n---\n");
             assert!(

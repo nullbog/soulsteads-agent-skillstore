@@ -29,7 +29,7 @@ packages = ["src/skillstore"]
 "plugins" = "skillstore/hermes_plugins"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/.github"]
+exclude = ["/.github", "/rust"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -261,8 +261,6 @@ pub fn save(root: impl AsRef<Path>, req: SaveRequest<'_>) -> Result<Revision, Tr
         "validated package is missing its description",
     ))?;
     let digest = package::tree_digest(&files);
-    let packed =
-        package::pack(&files).map_err(|error| TrackedWriteError::Package(error.to_string()))?;
     let mut db = open_writer(root.as_ref())?;
     let tx = transaction(&mut db)?;
     let current = {
@@ -285,6 +283,25 @@ pub fn save(root: impl AsRef<Path>, req: SaveRequest<'_>) -> Result<Revision, Tr
     let revision = head
         .checked_add(1)
         .ok_or(TrackedWriteError::Usage("invalid revision number"))?;
+    // A browser restores by sending back the exact previously downloaded
+    // revision. Preserve those bytes across a Python-to-Rust migration; the
+    // compressors are not byte-compatible. Only reuse a validated package
+    // that already exists in this owner's history for this exact skill.
+    // New and repackaged uploads still go through native canonical packing.
+    let historical: bool = tx.query_row(
+        r#"SELECT EXISTS(SELECT 1 FROM "revisions"
+            WHERE "owner"=?1 AND "name"=?2 AND "digest"=?3 AND "bundle"=?4)"#,
+        params![owner, &name, &digest, req.archive],
+        |row| row.get(0),
+    )?;
+    let canonical;
+    let packed = if historical {
+        req.archive
+    } else {
+        canonical =
+            package::pack(&files).map_err(|error| TrackedWriteError::Package(error.to_string()))?;
+        &canonical
+    };
     tx.execute(
         r#"INSERT INTO "revisions" ("owner","name","revision","digest","description","saved_by","saved_at","bundle")
            VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"#,

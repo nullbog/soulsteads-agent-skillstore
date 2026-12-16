@@ -5,12 +5,14 @@ on:
     paths:
       - 'rust/**'
       - 'src/skillstore/**'
+      - 'tests/test_management_browser.py'
       - '.github/workflows/rust-parity.yml'
   push:
     branches: [main]
     paths:
       - 'rust/**'
       - 'src/skillstore/**'
+      - 'tests/test_management_browser.py'
       - '.github/workflows/rust-parity.yml'
 
 permissions:
@@ -24,7 +26,7 @@ jobs:
       matrix:
         platform: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.platform }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -48,3 +50,14 @@ jobs:
           scratch="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/rust-skillstore.XXXXXXXX")"
           install -m 0755 rust/target/debug/skillstore-rust "$scratch/soulsteads-skillstore"
           python -B scripts/qualify_release.py --skillstore "$scratch/soulsteads-skillstore" --scratch "$scratch"
+      - name: Run existing management journeys against the native service in Chromium
+        if: runner.os == 'Linux'
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/skillstore-rust-chromium
+        run: |
+          set -eu
+          python -m pip install 'pytest==9.0.2' 'playwright==1.63.0'
+          python -m playwright install --with-deps --only-shell chromium
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          export SKILLSTORE_TEST_NATIVE="$PWD/rust/target/debug/skillstore-rust"
+          PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_management_browser.py

@@ -1,0 +1,65 @@
+//! Internal test driver; not a replacement for the public Skillstore CLI.
+use serde_json::{json, Value};
+use skillstore_port::{audit, package, version::Version};
+use std::{env, error::Error, fs::File, io::Read, path::Path};
+
+const MAX_ARCHIVE_BYTES: u64 = 24 * 1024 * 1024;
+
+fn read_archive(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut archive = Vec::new();
+    File::open(path)?
+        .take(MAX_ARCHIVE_BYTES + 1)
+        .read_to_end(&mut archive)?;
+    if archive.len() as u64 > MAX_ARCHIVE_BYTES {
+        return Err("archive exceeds parity fixture size limit".into());
+    }
+    Ok(archive)
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    match args.as_slice() {
+        [cmd, input] if cmd == "inspect-package" => {
+            let tree = package::unpack(&read_archive(Path::new(input))?)?;
+            println!(
+                "{}",
+                json!({
+                    "manifest": package::manifest(&tree),
+                    "tree_digest": package::tree_digest(&tree),
+                })
+            );
+        }
+        [cmd, input, output] if cmd == "repack" => {
+            let tree = package::unpack(&read_archive(Path::new(input))?)?;
+            use std::io::Write;
+            let mut handle = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(output)?;
+            handle.write_all(&package::pack(&tree)?)?;
+        }
+        [cmd] if cmd == "audit-hash" => {
+            let entry: Value = serde_json::from_reader(std::io::stdin().lock())?;
+            println!("{}", audit::entry_hash(&entry)?);
+        }
+        [cmd] if cmd == "versions" => {
+            let versions: Vec<String> = serde_json::from_reader(std::io::stdin().lock())?;
+            let mut accepted = Vec::new();
+            let mut rejected = Vec::new();
+            for v in versions {
+                match Version::parse(&v) {
+                    Ok(key) => accepted.push((key, v)),
+                    Err(_) => rejected.push(v),
+                }
+            }
+            accepted.sort_by(|a, b| a.0.cmp(&b.0));
+            let accepted: Vec<Value> = accepted
+                .into_iter()
+                .map(|(key, input)| json!([input, key.is_prerelease()]))
+                .collect();
+            println!("{}", json!({"accepted": accepted, "rejected": rejected}));
+        }
+        _ => return Err("internal parity-driver command is not supported".into()),
+    }
+    Ok(())
+}

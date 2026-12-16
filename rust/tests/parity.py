@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Use the Python implementation as an oracle for the first Rust port slice."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+
+from skillstore import package
+from skillstore.errors import UsageError
+from skillstore.install import Installation
+from skillstore.store import LocalStore, _entry_hash, make_actor
+
+DEFAULT_DRIVER = ROOT / "rust/target/debug/parity-driver"
+
+
+def call(driver: Path, *args: str, input_text: str | None = None) -> str:
+    return subprocess.run(
+        [str(driver), *args],
+        input=input_text,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+        timeout=30,
+    ).stdout
+
+
+def package_round_trip(driver: Path) -> None:
+    files = {
+        "SKILL.md": (("---\nname: demo\ndescription: Café\n---\n# Demo\n").encode(), False),
+        "scripts/tool.sh": (b"#!/bin/sh\necho ok\n", True),
+        "references/résumé.txt": ("Sample text.\n".encode(), False),
+        "assets/empty.bin": (b"", False),
+        "references/" + "long-" * 25 + "path.txt": (b"Long portable pathname.\n", False),
+    }
+    assert package.validate(files)["ok"]
+    with tempfile.TemporaryDirectory(prefix="skillstore-rust-parity-") as temp:
+        source = Path(temp) / "python.tar.gz"
+        target = Path(temp) / "rust.tar.gz"
+        source.write_bytes(package.pack(files))
+
+        # Python -> Rust: compare installed identity, not compressor bytes.
+        expected = {"manifest": package.manifest(files), "tree_digest": package.tree_digest(files)}
+        assert json.loads(call(driver, "inspect-package", str(source))) == expected
+
+        # Rust -> Python: the same bytes, file paths and executable markers.
+        call(driver, "repack", str(source), str(target))
+        recovered = package.unpack(target.read_bytes())
+        assert recovered == files
+        assert package.tree_digest(recovered) == expected["tree_digest"]
+        assert package.validate(recovered)["ok"]
+
+        # A real Python registry must accept the Rust-produced archive and
+        # deliver the reviewed bytes and executable markers to an empty target.
+        registry = LocalStore.init(Path(temp) / "registry", ["reviewer"])
+        registry.submit(target.read_bytes(), "1.0.0", make_actor("author"), {
+            "uri": "https://example.org/skills.git", "revision": "synthetic-fixture",
+        })
+        registry.review("demo", "1.0.0", "approve", make_actor("reviewer"), "Fixture")
+        destination = Path(temp) / "skills"
+        Installation(destination).install(registry, "demo", "1.0.0")
+        assert package.read_tree(destination / "demo") == files
+        assert registry.verify()["ok"]
+
+
+        other = Path(temp) / "rust-again.tar.gz"
+        call(driver, "repack", str(source), str(other))
+        assert other.read_bytes() == target.read_bytes(), "Rust output must be deterministic"
+
+
+def strict_version_parity(driver: Path) -> None:
+    versions = [
+        "2.0.0", "1.0.0", "1.0.0-rc.10", "1.0.0-alpha", "1.0.0-rc.2",
+        "1.0.0-1", "1.0.0-alpha.1", "1.0.0-alpha.0", "1.0.0-0",
+        "1.0.0--", "9999999999999999999999999999999999999.0.0",
+        "1.0.0-9999999999999999999999999999999999999", "1.0.0-rc.2",
+        "01.0.0", "1.0", "v1.0.0", "1.0.0-01", "1.0.0-.rc",
+        "1.0.0+", "1.0.0+build", "1.0.0\n", "1٢.0.0", "1.0.0-ré",
+    ]
+    accepted, rejected = [], []
+    for version in versions:
+        try:
+            key = package.parse_version(version)
+        except UsageError:
+            rejected.append(version)
+        else:
+            accepted.append((key, version))
+    accepted.sort(key=lambda result: result[0])
+    expected = {
+        "accepted": [[version, package.is_prerelease(version)] for _, version in accepted],
+        "rejected": rejected,
+    }
+    actual = json.loads(call(driver, "versions", input_text=json.dumps(versions)))
+    assert actual == expected, (actual, expected)
+
+
+def audit_hash_parity(driver: Path) -> None:
+    entries = [
+        {
+            "seq": 0, "actor": "Renée", "prev": "0" * 64,
+            "details": {"message": "中文 😀"}, "hash": "ignored",
+        },
+        {
+            "prev": "a" * 64, "seq": 42, "actor": {"name": "synthetic", "verified": False},
+            "details": {
+                "line": "a\n\t\r\b\f\x7f", "café": ["a", 1, None],
+                "hash": "retained within details", "quote": '\"er',
+            },
+            "hash": "ignored",
+        },
+        {},
+    ]
+    for entry in entries:
+        actual = call(driver, "audit-hash", input_text=json.dumps(entry, ensure_ascii=False))
+        assert actual.strip() == _entry_hash(entry)
+    declined = subprocess.run(
+        [str(driver), "audit-hash"], input='{"weight":1.2}', text=True,
+        capture_output=True, timeout=30,
+    )
+    assert declined.returncode != 0 and not declined.stdout
+
+
+def main() -> None:
+    driver = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_DRIVER
+    package_round_trip(driver)
+    print("PASS: Python and Rust package trees, modes, digests, and Rust repeatability")
+    strict_version_parity(driver)
+    print("PASS: Python and Rust strict version acceptance, rejection, and ordering")
+    audit_hash_parity(driver)
+    print("PASS: Python and Rust integer audit hashes, including Unicode and nested fields")
+
+
+if __name__ == "__main__":
+    main()

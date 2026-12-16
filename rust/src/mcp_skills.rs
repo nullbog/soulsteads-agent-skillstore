@@ -232,12 +232,20 @@ fn tag_name(tag: Option<&Tag>) -> Result<Option<&str>, ()> {
 // (and one underscore immediately after a radix prefix is permitted).
 fn integer(text: &str) -> Result<Value, ()> {
     fn digits(raw: &str, radix: u32) -> Result<String, ()> {
-        if !raw.split('_').all(|part| {
-            !part.is_empty() && part.chars().all(|ch| ch.is_ascii() && ch.is_digit(radix))
-        }) {
-            return Err(());
+        let mut normalized = String::with_capacity(raw.len());
+        for part in raw.split('_') {
+            if part.is_empty() {
+                return Err(());
+            }
+            for ch in part.chars() {
+                let ch = crate::recorded_version::decimal(ch).unwrap_or(ch);
+                if !ch.is_ascii() || !ch.is_digit(radix) {
+                    return Err(());
+                }
+                normalized.push(ch);
+            }
         }
-        Ok(raw.replace('_', ""))
+        Ok(normalized)
     }
 
     let prefixed = text
@@ -245,6 +253,7 @@ fn integer(text: &str) -> Result<Value, ()> {
         .map(|d| (d, 8))
         .or_else(|| text.strip_prefix("0x").map(|d| (d, 16)));
     if let Some((raw, radix)) = prefixed {
+        let raw = raw.trim_end();
         let value = digits(raw.strip_prefix('_').unwrap_or(raw), radix)?;
         return u64::from_str_radix(&value, radix)
             .map(Value::from)
@@ -714,6 +723,9 @@ mod tests {
         );
         assert!(integer("18446744073709551616").is_err());
         assert!(integer("-9223372036854775809").is_err());
+        assert_eq!(integer("١_٢٣٤").unwrap(), json!(1234));
+        assert_eq!(integer("0x١f ").unwrap(), json!(31));
+        assert!(integer("¹").is_err());
         assert!(integer("1__000").is_err());
         assert!(integer("0x__ff").is_err());
     }

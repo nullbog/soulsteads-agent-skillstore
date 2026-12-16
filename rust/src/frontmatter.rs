@@ -289,6 +289,7 @@ fn parse_int(s: &str) -> Option<BigInt> {
         if v.is_empty() || v.starts_with(['+', '-']) {
             None
         } else {
+            let v: String = v.chars().map(normalize_decimal).collect();
             BigInt::parse_bytes(v.as_bytes(), radix)
         }
     };
@@ -316,10 +317,18 @@ fn parse_int(s: &str) -> Option<BigInt> {
     };
     Some(if negative { -number } else { number })
 }
+fn normalize_decimal(ch: char) -> char {
+    crate::recorded_version::decimal(ch).unwrap_or(ch)
+}
+
 // Both the legacy package loader and the Core MCP loader use PyYAML's
 // float constructor. They differ only in when they infer a float tag.
 pub(crate) fn parse_float(s: &str) -> Option<f64> {
-    let raw = s.replace('_', "").to_ascii_lowercase();
+    let raw: String = s
+        .chars()
+        .filter(|&ch| ch != '_')
+        .map(|ch| normalize_decimal(ch).to_ascii_lowercase())
+        .collect();
     let (sign, value) = if let Some(value) = raw.strip_prefix('-') {
         (-1.0, value)
     } else {

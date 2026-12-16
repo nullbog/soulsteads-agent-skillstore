@@ -116,6 +116,9 @@ async def http(url, token, store, reviewed):
             "tagged_float": 1250.5,
             "tagged_duration": -12.5,
             "plain_duration": "0:12.5",
+            "localized_count": 1234,
+            "localized_float": 125.5,
+            "plain_localized": "١٢٣",
             "ordered": [["first", 1], ["second", 2]],
             "pairs": [["mode", "quick"], ["mode", "full"], [7, True]],
         }
@@ -148,21 +151,24 @@ def main():
     with tempfile.TemporaryDirectory(prefix="skillstore-mcp-sdk-fixture-") as folder:
         base = Path(folder).resolve()
         store = LocalStore.init(base / "registry", ["reviewer"])
-        skill = {"SKILL.md": (b"---\nname: mcp-fixture\ndescription: Real client fixture.\n"
-                            b"metadata:\n"
-                            b"  decimal: !!int ' 1_000 '\n"
-                            b"  negative: !!int '-1_000'\n"
-                            b"  hex: !!int '0x_FF'\n"
-                            b"  octal: !!int '0o_77'\n"
-                            b"  unsigned_max: 18446744073709551615\n"
-                            b"  quoted_above: '18446744073709551616'\n"
-                            b"  plain_separator: 1_000\n"
-                            b"  tagged_float: !!float ' 1_250.5 '\n"
-                            b"  tagged_duration: !!float '-0:12.5'\n"
-                            b"  plain_duration: 0:12.5\n"
-                            b"  ordered: !!omap [{first: 1}, {second: 2}]\n"
-                            b"  pairs: !!pairs [{mode: quick}, {mode: full}, {7: true}]\n"
-                            b"---\nBody\n", False),
+        skill = {"SKILL.md": (("---\nname: mcp-fixture\ndescription: Real client fixture.\n"
+                            "metadata:\n"
+                            "  decimal: !!int ' 1_000 '\n"
+                            "  negative: !!int '-1_000'\n"
+                            "  hex: !!int '0x_FF'\n"
+                            "  octal: !!int '0o_77'\n"
+                            "  unsigned_max: 18446744073709551615\n"
+                            "  quoted_above: '18446744073709551616'\n"
+                            "  plain_separator: 1_000\n"
+                            "  tagged_float: !!float ' 1_250.5 '\n"
+                            "  tagged_duration: !!float '-0:12.5'\n"
+                            "  plain_duration: 0:12.5\n"
+                            "  localized_count: !!int '١_٢٣٤'\n"
+                            "  localized_float: !!float '١٢٥.٥'\n"
+                            "  plain_localized: ١٢٣\n"
+                            "  ordered: !!omap [{first: 1}, {second: 2}]\n"
+                            "  pairs: !!pairs [{mode: quick}, {mode: full}, {7: true}]\n"
+                            "---\nBody\n").encode("utf-8"), False),
                  "assets/.json": (b'{"fixture":true}', False),
                  "assets/app.webmanifest": (b'{"name":"Fixture"}', False),
                  "assets/example.wasm": (b"\x00asm\x01\x00\x00\x00", False)}

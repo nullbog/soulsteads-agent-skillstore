@@ -30,7 +30,7 @@ const DECIMAL_ZEROS: &[u32] = &[
     0x1E950, 0x1FBF0,
 ];
 
-fn decimal(c: char) -> Option<char> {
+pub(crate) fn decimal(c: char) -> Option<char> {
     if c.is_ascii_digit() {
         return Some(c);
     }

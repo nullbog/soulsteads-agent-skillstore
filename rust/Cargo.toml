@@ -36,4 +36,4 @@ rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
-rmcp = { version = "=3.15.0", default-features = false, features = ["client", "transport-child-process"] }
+rmcp = { version = "=3.15.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }

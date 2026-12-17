@@ -21,7 +21,6 @@ from mcp.client.streamable_http import streamable_http_client
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from skillstore import package, mcp_skills
-from skillstore.server import add_token
 from skillstore.store import LocalStore, make_actor
 
 
@@ -142,6 +141,38 @@ async def http(url, token, store, reviewed):
         assert base64.b64decode(resource["blob"]) == b"\x00asm\x01\x00\x00\x00"
 
 
+def seed_native(cli, base, skill):
+    """Prepare a fresh native registry exclusively through its public CLI."""
+    root = base / "native-registry"
+    source = base / "source"
+    home = base / "home"
+    home.mkdir()
+    for path, (content, executable) in skill.items():
+        target = source / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        if executable:
+            target.chmod(0o755)
+    env = {"HOME": str(home), "PATH": os.defpath, "TMPDIR": str(base)}
+
+    def run(*args):
+        p = subprocess.run([cli, *args], cwd=base, env=env, text=True,
+                           capture_output=True, timeout=30, check=False)
+        if p.returncode:
+            raise RuntimeError(f"fixture command {args[-1]!r} failed: {p.stderr.strip()}")
+        return json.loads(p.stdout)
+
+    store = ("--store", str(root))
+    run("init", str(root), "--reviewer", "reviewer")
+    run(*store, "--actor", "author", "submit", str(source), "1.0.0",
+        "--source", "https://example.invalid/fixture", "--revision", "fixture")
+    reviewed = run(*store, "--actor", "reviewer", "review", "mcp-fixture", "1.0.0",
+                   "approve", "--note", "Fixture approval")
+    token_file = base / "native-token"
+    run(*store, "--kind", "agent", "token", "mcp-reader", "--token-file", str(token_file))
+    return root, reviewed, token_file.read_text(encoding="utf-8").strip()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--skillstore", required=True, type=Path)
@@ -150,7 +181,8 @@ def main():
     native = str(args.skillstore.resolve(strict=True))
     with tempfile.TemporaryDirectory(prefix="skillstore-mcp-sdk-fixture-") as folder:
         base = Path(folder).resolve()
-        store = LocalStore.init(base / "registry", ["reviewer"])
+        # The Python oracle is independent; the native listener never opens its state.
+        store = LocalStore.init(base / "python-oracle", ["reviewer"])
         skill = {"SKILL.md": (("---\nname: mcp-fixture\ndescription: Real client fixture.\n"
                             "metadata:\n"
                             "  decimal: !!int ' 1_000 '\n"
@@ -173,13 +205,15 @@ def main():
                  "assets/app.webmanifest": (b'{"name":"Fixture"}', False),
                  "assets/example.wasm": (b"\x00asm\x01\x00\x00\x00", False)}
         store.submit(package.pack(skill), "1.0.0", make_actor("author"))
-        reviewed = store.review("mcp-fixture", "1.0.0", "approve", make_actor("reviewer"))
+        expected = store.review("mcp-fixture", "1.0.0", "approve", make_actor("reviewer"))
+        root, reviewed, token = seed_native(native, base, skill)
+        for field in ("name", "version", "status", "digest"):
+            assert reviewed[field] == expected[field], field
         if args.transport in ("stdio", "both"):
-            asyncio.run(stdio(native, store.root, base / "target", reviewed))
+            asyncio.run(stdio(native, root, base / "target", reviewed))
             print("PASS: official Python MCP client completed the native stdio lifecycle")
         if args.transport in ("http", "both"):
-            token = add_token(store.root, "mcp-reader", "agent")
-            with serve_http(native, store.root) as url:
+            with serve_http(native, root) as url:
                 asyncio.run(http(url, token, store, reviewed))
             print("PASS: official Python MCP client negotiated authenticated native Streamable HTTP and read a binary resource")
 

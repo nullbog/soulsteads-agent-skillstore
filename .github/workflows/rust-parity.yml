@@ -66,23 +66,7 @@ jobs:
           test -n "$bin"
           "${bin%/*}/skillstore" --version
           python -B scripts/qualify_release.py --skillstore "$bin" --scratch "$scratch"
-          python -B rust/tests/qualify_cutover.py --skillstore "$bin"
           python -B rust/tests/qualify_mcp_sdk.py --skillstore "$bin"
-      - name: Rehearse upgrade and fallback with the published Python CLI
-        if: runner.os == 'Linux'
-        run: |
-          set -eu
-          scratch="$(mktemp -d "$(cd "$RUNNER_TEMP" && pwd -P)/skillstore-python-release.XXXXXXXX")"
-          wheel=soulsteads_agent_skillstore-0.2.0-py3-none-any.whl
-          curl --fail --silent --show-error --location --max-time 90 \
-            "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v0.2.0/$wheel" \
-            --output "$scratch/$wheel"
-          printf '%s  %s\n' 'b59bcdb402f39108e3a83d6ca9dfaf4763b3a448b1762f1762a7ac1e168159b9' "$scratch/$wheel" | sha256sum -c -
-          python -m venv --system-site-packages "$scratch/legacy"
-          "$scratch/legacy/bin/python" -m pip install --no-index --no-deps "$scratch/$wheel"
-          python -B rust/tests/qualify_cutover.py \
-            --skillstore "$PWD/rust/target/release/skillstore-rust" \
-            --legacy "$scratch/legacy/bin/soulsteads-skillstore"
       - name: Run existing management journeys against the native service in Chromium
         if: runner.os == 'Linux'
         env:

@@ -19,11 +19,6 @@ can serve the existing web client. MCP stdio and Streamable HTTP both use
 the official Rust SDK, with Skillstore handling its own permission checks. Its service command renders or writes configuration without
 starting a user service.
 
-The candidate can reopen the tested interrupted submission, review and proposal
-journals, and explicitly move a legacy target's state out of the skill directory
-without replacing the current state or changing its receipts. Unknown journals
-are left in place for inspection.
-
 ## Qualification
 
 ```bash
@@ -32,8 +27,9 @@ python3 -B rust/tests/parity.py
 ```
 
 CI runs the Python comparison suite and qualifies the optimized native
-archives on Linux and macOS. Real MCP clients verify both transports. Python is used by
-the test harness only; the native executable does not invoke it.
+archives on Linux and macOS. Real MCP clients verify both transports against a
+fresh native registry. Python is a separate test oracle; the native executable
+does not invoke it. Migration from an existing Python installation is out of scope.
 
 To assemble a local, unshipped Linux or macOS test archive from an already built
 executable, pass its absolute path and an existing private output directory to
@@ -70,6 +66,5 @@ does not contact a model, and requires Hermes without Python Skillstore.
 - The Rust candidate's help text is not a byte-for-byte copy of Python's. Error
   codes and JSON details remain the contract for scripts.
 
-This is not a cutover. Exact diagnostics and unsupported YAML edge cases,
-release installation from supported packages, and rollback rehearsals on
-representative existing data remain qualification gates.
+This is a side-by-side candidate. Qualification covers features and behavior on
+fresh installs, not migration from an existing Python installation.

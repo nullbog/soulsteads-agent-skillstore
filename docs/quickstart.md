@@ -1,5 +1,7 @@
 # Skillstore quickstart
 
+**[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
+
 [Back to Skillstore](../README.md)
 
 Work through a local example using a disposable directory. No model account,

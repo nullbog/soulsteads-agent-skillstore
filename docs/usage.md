@@ -1,5 +1,7 @@
 # Operator guide
 
+**[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
+
 Start with the [quickstart](quickstart.md) for a disposable local
 registry and a first install. For tested versions, see [support](support.md).
 

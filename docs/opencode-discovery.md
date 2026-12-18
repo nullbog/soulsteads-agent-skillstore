@@ -1,5 +1,7 @@
 # OpenCode 2.3.2 project discovery
 
+**[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
+
 A disposable Linux fixture passed native discovery at `.opencode/skills` on
 OpenCode 2.3.2. A fresh OpenCode process was started for each observation.
 

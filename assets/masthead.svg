@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="164" viewBox="0 0 960 164" role="img" aria-labelledby="title">
+  <title id="title">Agent Skillstore — Review skills before adoption.</title>
+  <rect width="960" height="164" rx="20" fill="#132131"/>
+  <g fill="none" stroke="#f9a8d4" opacity=".18">
+    <circle cx="843" cy="82" r="72"/><circle cx="843" cy="82" r="98"/><circle cx="843" cy="82" r="125"/>
+  </g>
+  <g font-family="system-ui, sans-serif">
+    <text x="42" y="57" fill="#f9a8d4" font-size="21" letter-spacing="2" font-weight="650">SOULSTEADS   /   AGENT SKILLSTORE</text>
+    <text x="39" y="116" fill="white" font-size="42" font-weight="700" letter-spacing="-1">Review skills before adoption.</text>
+  </g>
+  <g transform="translate(787 26) scale(3.5)">
+  <rect x=".5" y=".5" width="31" height="31" rx="8" fill="#132131" stroke="#ffabce"/>
+  <g transform="translate(4 4)" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 2.5 22 7.5 12 12.5 2 7.5Z" stroke="#ffabce"/>
+    <path d="M3 12 12 16.5 21 12M3 16.5 12 21 21 16.5" stroke="#ffffff"/>
+  </g>
+  </g>
+</svg>

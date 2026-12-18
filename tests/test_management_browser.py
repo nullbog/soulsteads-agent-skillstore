@@ -28,7 +28,8 @@ def test_browser_operator_visual_contract(tmp_path):
                     page = browser.new_page(viewport={'width': width, 'height': 844}, color_scheme='dark')
                     page.set_default_timeout(5000)
                     page.goto(f'http://127.0.0.1:{server.server_port}/')
-                    assert page.locator('header').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(20, 33, 58)'
+                    assert page.locator('header').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(19, 33, 49)'
+                    assert page.get_by_role('banner').get_by_role('link', name='Documentation').is_visible()
                     assert page.locator('body').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(243, 245, 247)'
                     browser_api.expect(page.get_by_role('navigation', name='Registry sections')).not_to_be_visible()
                     page.get_by_label('Skillstore access token').fill(reviewer)
@@ -37,7 +38,7 @@ def test_browser_operator_visual_contract(tmp_path):
                     nav = page.get_by_role('navigation', name='Registry sections')
                     catalog = nav.locator('[data-section="catalog"]')
                     browser_api.expect(catalog).to_have_attribute('aria-pressed', 'true')
-                    assert catalog.evaluate("el => getComputedStyle(el).backgroundColor") == 'rgb(238, 237, 255)'
+                    assert catalog.evaluate("el => getComputedStyle(el).backgroundColor") == 'rgb(232, 243, 239)'
                     nav_box = nav.bounding_box()
                     view_box = page.get_by_role('region', name='Registry content').bounding_box()
                     assert nav_box is not None and view_box is not None

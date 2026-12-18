@@ -1,5 +1,7 @@
 # Support and release checks
 
+**[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
+
 ## Package limits
 
 - A skill package can contain up to 500 files, including `SKILL.md`.

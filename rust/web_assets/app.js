@@ -174,7 +174,7 @@ async function navigate(next) {
           card.append(el('h3', catalog ? item.name : item.skill || item.id),
             el('p', catalog ? item.description : `${item.status} · ${item.id}`));
           if (catalog && item.latest_reviewed) card.append(el('small', `Reviewed: ${item.latest_reviewed}`));
-          card.append(button(catalog ? 'View skill' : 'Review proposal', () => openDetail(catalog, item)));
+          card.append(button(catalog ? 'View skill' : active.tracked.review ? 'Review proposal' : 'View proposal', () => openDetail(catalog, item)));
           grid.append(card);
         }
       } catch (error) { if (current()) status.textContent = error.message; }
@@ -853,7 +853,10 @@ async function openDetail(catalog, item, targetVersion = null) {
       if (!current()) return;
       const output = el('div');
       view.append(pre(p), button('Show proposed changes', () => inspect('proposal_diff', { proposal_id: id }, output)), output);
-      if (p.status === 'open') {
+      if (p.status === 'open' && !active.tracked.review) {
+        view.append(el('p', 'Read-only: only reviewers can decide this proposal.'));
+      }
+      if (p.status === 'open' && active.tracked.review) {
         action(view, 'Accept and publish proposal', [['Release version', 'text', true], ['Changelog', 'textarea'], ['Review note', 'textarea']],
           ([version, changelog, note]) => change('decide_proposal', { proposal_id: id, decision: 'accept', version, changelog, note }), 'primary');
         action(view, 'Reject proposal', [['Review note', 'textarea']],
@@ -892,7 +895,10 @@ async function openDetail(catalog, item, targetVersion = null) {
         if (skill.latest_reviewed && version !== skill.latest_reviewed) row.append(button('Compare to latest reviewed', () =>
           inspectRow('diff', { name, from_version: skill.latest_reviewed, to_version: version })));
         row.append(output);
-        if (status === 'pending') for (const decision of ['approve', 'reject']) {
+        if (status === 'pending' && !active.tracked.review) {
+          row.append(el('p', 'Read-only: only reviewers can decide this release.'));
+        }
+        if (status === 'pending' && active.tracked.review) for (const decision of ['approve', 'reject']) {
           action(row, decision === 'approve' ? 'Approve release' : 'Reject release', [['Review note', 'textarea']],
             ([note]) => change('review', { name, version, decision, note }), decision === 'approve' ? 'primary' : 'danger');
         }

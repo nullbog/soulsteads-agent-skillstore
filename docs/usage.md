@@ -692,6 +692,7 @@ plugins:
         executable: /opt/skillstore/bin/soulsteads-skillstore
         backup_dir: /path/to/private-backups
         agent_backup: false
+        auto_backup: false
 ```
 
 ```sh
@@ -703,6 +704,40 @@ The restore command creates a fresh recovery directory alongside backups; it
 never overwrites a live skill. To let the agent itself create backups, set
 `agent_backup: true` and reload the plugin. This exposes only the no-argument
 `skillstore_backup_skills` tool. Restore remains a terminal command.
+
+To keep backups automatically, give each opted-in profile a **separate** private
+`backup_dir`, set `auto_backup: true`, and reload the plugin. No model tool or
+MCP server is needed. The plugin checks the local profile skills after a
+successful, non-staged `skill_manage` call and after a real Curator run. A
+failed batch or dry run does not trigger a backup. On Hermes versions with
+plugin idle tasks, `reconcile` also checks on the first eligible maintenance
+pass and about hourly while Hermes is running and the profile has been idle
+for at least five minutes. This covers direct file edits and other changes the
+hooks do not see. Check that task with `hermes plugins idle-tasks skillstore-backup`.
+On versions without idle-task support, the hooks still work but there is no
+periodic check.
+
+Automatic backups use `hermes-auto-<SHA256>.tar.gz` in `backup_dir`. A check
+retains a new archive only for distinct contents, paths, and permission modes;
+timestamps and hidden entries directly under `skills/` do not count. An
+unchanged or previously saved tree reuses its verified archive, not a new
+history entry. Deleted skills remain recoverable from older archives; use the
+hash in the archive name with the same `restore` command. For an on-demand
+check with the same behavior, use the installed CLI:
+
+```sh
+soulsteads-skillstore backup-hermes --profile-root /path/to/hermes-profile \
+  --if-changed-to /path/to/private-backups
+```
+
+A hook checks synchronously, with a 30-second subprocess limit. Backup errors
+are logged and do not undo or fail a Hermes skill edit. Failed attempts can
+leave owner-only `.skillstore-auto-backup-*.partial` files; after three such
+files, inspect and move the failed partials aside before retrying. Do not
+remove verified archives as part of that recovery. This is best-effort local
+recovery, not an atomic snapshot across concurrent writers, an off-host
+backup, or a sync to the registry's private **Agent skills** library. Nothing
+is submitted to the shared catalog, and old backups are not pruned.
 
 ### Recover a managed target or registry
 

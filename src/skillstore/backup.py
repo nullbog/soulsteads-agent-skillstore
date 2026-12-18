@@ -9,6 +9,8 @@ same-UID source tree atomic.
 
 from __future__ import annotations
 
+import fcntl
+import gzip
 import hashlib
 import io
 import os
@@ -27,6 +29,8 @@ _MAX_TOTAL_BYTES = 512 * 1024 * 1024
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 _OUTPUT_FLAGS = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+_AUTO_PARTIAL_PREFIX = ".skillstore-auto-backup-"
+_MAX_AUTO_PARTIALS = 3
 
 
 @dataclass
@@ -83,11 +87,11 @@ def _same_object(left: os.stat_result, right: os.stat_result) -> bool:
     )
 
 
-def _tar_info(name: str, source: os.stat_result, kind: bytes) -> tarfile.TarInfo:
+def _tar_info(name: str, source: os.stat_result, kind: bytes, *, stable=False) -> tarfile.TarInfo:
     info = tarfile.TarInfo(name)
     info.type = kind
     info.mode = source.st_mode & 0o777
-    info.mtime = int(source.st_mtime)
+    info.mtime = 0 if stable else int(source.st_mtime)
     info.uid = 0
     info.gid = 0
     if kind == tarfile.REGTYPE:
@@ -101,13 +105,15 @@ def _add_tree(
     archive_name: str,
     budget: _ArchiveBudget,
     depth: int = 0,
+    *, stable: bool = False,
 ) -> None:
     """Copy a descriptor-held directory recursively, rejecting unsafe entries."""
     names = []
     with os.scandir(directory_fd) as entries:
         for entry in entries:
-            # Legacy lifecycle metadata is not part of a skills-only backup.
-            if depth == 0 and entry.name == ".skillstore":
+            # Legacy metadata is excluded in all backups. Automatic snapshots
+            # also ignore Hermes' root metadata (e.g. usage, locks, archives).
+            if depth == 0 and (entry.name == ".skillstore" or (stable and entry.name.startswith("."))):
                 continue
             budget.entries += 1
             if budget.entries > _MAX_ENTRIES or depth >= _MAX_DEPTH:
@@ -125,8 +131,8 @@ def _add_tree(
                 opened = os.fstat(child_fd)
                 if not stat.S_ISDIR(opened.st_mode) or not _same_object(before, opened):
                     raise ValueError(f"source entry changed while archiving: {child_name}")
-                archive.addfile(_tar_info(child_name, opened, tarfile.DIRTYPE))
-                _add_tree(archive, child_fd, child_name, budget, depth + 1)
+                archive.addfile(_tar_info(child_name, opened, tarfile.DIRTYPE, stable=stable))
+                _add_tree(archive, child_fd, child_name, budget, depth + 1, stable=stable)
                 if not _same_object(opened, os.stat(name, dir_fd=directory_fd, follow_symlinks=False)):
                     raise ValueError(f"source entry changed while archiving: {child_name}")
             finally:
@@ -146,7 +152,7 @@ def _add_tree(
                 raise ValueError(f"source entry changed while archiving: {child_name}")
             reader = io.FileIO(child_fd, mode="rb", closefd=False)
             try:
-                archive.addfile(_tar_info(child_name, opened, tarfile.REGTYPE), reader)
+                archive.addfile(_tar_info(child_name, opened, tarfile.REGTYPE, stable=stable), reader)
             finally:
                 reader.close()
             if (not _same_object(opened, os.fstat(child_fd)) or
@@ -243,7 +249,48 @@ def _backup_hermes(profile_root: str, output: str, *, keys=None) -> dict:
     return _archive_skills(source_path, destination_path, output_name=output_name, subtree="skills", keys=keys)
 
 
-def _archive_skills(source_path, destination_path, *, output_name=None, name_for_digest=None, subtree=None, keys=None):
+def backup_hermes_if_changed(profile_root: str, directory: str) -> dict:
+    """Keep at most one verified local archive for each distinct automatic snapshot."""
+    source, _ = _absolute_components(profile_root, "profile_root")
+    destination, _ = _absolute_components(directory, "output parent")
+    if destination == source or destination.startswith(source + "/"):
+        raise ValueError("output must not be within profile_root")
+    return _archive_skills(source, destination, subtree="skills", deduplicate=True,
+                           name_for_digest=lambda sha: f"hermes-auto-{sha}.tar.gz")
+
+
+def _verify_existing_auto_archive(directory_fd, name, size, digest):
+    fd = os.open(name, _FILE_FLAGS, dir_fd=directory_fd)
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.geteuid()
+                or stat.S_IMODE(before.st_mode) != 0o600 or before.st_size != size
+                or _sha256_from_fd(fd) != digest or not _same_object(before, os.fstat(fd))
+                or not _same_object(before, os.stat(name, dir_fd=directory_fd, follow_symlinks=False))):
+            raise ValueError("existing automatic backup failed verification")
+        return before
+    finally:
+        os.close(fd)
+
+
+def _write_skills_archive(writer, skills_fd, skills_opened, *, stable):
+    def add_files(archive):
+        archive.addfile(_tar_info("skills", skills_opened, tarfile.DIRTYPE, stable=stable))
+        budget = _ArchiveBudget()
+        _add_tree(archive, skills_fd, "skills", budget, stable=stable)
+        return budget
+
+    if stable:
+        # No wall clock, gzip filename, or file mtime in automatic snapshots.
+        with gzip.GzipFile(filename="", fileobj=writer, mode="wb", mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w|") as archive:
+                return add_files(archive)
+    with tarfile.open(fileobj=writer, mode="w:gz") as archive:
+        return add_files(archive)
+
+
+def _archive_skills(source_path, destination_path, *, output_name=None, name_for_digest=None, subtree=None,
+                    keys=None, deduplicate=False):
     """Publish once, with either a fixed basename or an internal digest-based name."""
     source_fd = _open_absolute_directory(source_path, "profile_root" if subtree else "skills root")
     destination_fd = -1
@@ -252,7 +299,19 @@ def _archive_skills(source_path, destination_path, *, output_name=None, name_for
     try:
         destination_fd = _open_absolute_directory(destination_path, "output parent")
         _private_directory(destination_fd)
-
+        if deduplicate:
+            # Serialize automatic writers, including two Hermes processes racing
+            # the same profile. Manual backups use a separate namespace.
+            fcntl.flock(destination_fd, fcntl.LOCK_EX)
+            _require_current_directory(destination_path, destination_fd)
+            _private_directory(destination_fd)
+            with os.scandir(destination_fd) as entries:
+                partials = 0
+                for entry in entries:
+                    if entry.name.startswith(_AUTO_PARTIAL_PREFIX) and entry.name.endswith(".partial"):
+                        partials += 1
+                        if partials >= _MAX_AUTO_PARTIALS:
+                            raise ValueError("inspect retained automatic backup partials before retrying")
 
         def source_stat():
             return os.stat(subtree, dir_fd=source_fd, follow_symlinks=False) if subtree else os.fstat(source_fd)
@@ -275,7 +334,8 @@ def _archive_skills(source_path, destination_path, *, output_name=None, name_for
             else:
                 raise FileExistsError("backup output already exists")
 
-        partial = f".skillstore-backup-{uuid.uuid4().hex}.partial"
+        prefix = _AUTO_PARTIAL_PREFIX if deduplicate else ".skillstore-backup-"
+        partial = f"{prefix}{uuid.uuid4().hex}.partial"
         output_fd = os.open(partial, _OUTPUT_FLAGS, 0o600, dir_fd=destination_fd)
         created = os.fstat(output_fd)
         if not stat.S_ISREG(created.st_mode) or created.st_nlink != 1:
@@ -283,10 +343,7 @@ def _archive_skills(source_path, destination_path, *, output_name=None, name_for
         os.fchmod(output_fd, 0o600)
         writer = io.FileIO(output_fd, mode="w+b", closefd=False)
         try:
-            with tarfile.open(fileobj=writer, mode="w:gz") as archive:
-                archive.addfile(_tar_info("skills", skills_opened, tarfile.DIRTYPE))
-                budget = _ArchiveBudget()
-                _add_tree(archive, skills_fd, "skills", budget)
+            budget = _write_skills_archive(writer, skills_fd, skills_opened, stable=deduplicate)
         finally:
             writer.close()
         os.fsync(output_fd)
@@ -303,9 +360,24 @@ def _archive_skills(source_path, destination_path, *, output_name=None, name_for
         if (written.st_nlink != 1 or stat.S_IMODE(written.st_mode) != 0o600 or
                 not _same_object(written, os.stat(partial, dir_fd=destination_fd, follow_symlinks=False))):
             raise ValueError("backup staging file changed while archiving")
+        receipt = {"archive": f"{destination_path}/{output_name}", "sha256": archive_sha256, "files": budget.files}
         # Same directory, atomic no-replace. A failure before linking never
         # exposes an incomplete archive under its final name.
-        os.link(partial, output_name, src_dir_fd=destination_fd, dst_dir_fd=destination_fd, follow_symlinks=False)
+        try:
+            os.link(partial, output_name, src_dir_fd=destination_fd, dst_dir_fd=destination_fd, follow_symlinks=False)
+        except FileExistsError:
+            if not deduplicate:
+                raise
+            existing = _verify_existing_auto_archive(destination_fd, output_name, written.st_size, archive_sha256)
+            if not _same_object(written, os.stat(partial, dir_fd=destination_fd, follow_symlinks=False)):
+                raise ValueError("backup staging file changed while archiving")
+            os.unlink(partial, dir_fd=destination_fd)
+            os.fsync(destination_fd)
+            _require_current_directory(destination_path, destination_fd)
+            _private_directory(destination_fd)
+            if not _same_object(existing, os.stat(output_name, dir_fd=destination_fd, follow_symlinks=False)):
+                raise ValueError("existing automatic backup changed while verifying")
+            return {**receipt, "created": False}
         named_output = os.stat(output_name, dir_fd=destination_fd, follow_symlinks=False)
         if named_output.st_nlink != 2 or not _same_object(os.fstat(output_fd), named_output):
             raise ValueError("output changed while publishing backup")
@@ -323,7 +395,7 @@ def _archive_skills(source_path, destination_path, *, output_name=None, name_for
             or (written.st_size, written.st_mtime_ns) != (named_output.st_size, named_output.st_mtime_ns)
         ):
             raise ValueError("output changed while archiving")
-        return {"archive": f"{destination_path}/{output_name}", "sha256": archive_sha256, "files": budget.files}
+        return {**receipt, "created": True} if deduplicate else receipt
     finally:
         if output_fd >= 0:
             os.close(output_fd)

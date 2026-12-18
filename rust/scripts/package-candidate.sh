@@ -102,4 +102,3 @@ digest=$(hash < "$stage/archive.tar.gz")
 # One atomically published file; never use a replacement rename.
 ln -- "$stage/archive.tar.gz" "$archive" || fail 'archive could not be published without replacing an existing path'
 printf '%s  %s\n' "${digest%% *}" "$archive"
-

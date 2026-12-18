@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -199,3 +200,86 @@ def test_corrupt_automatic_archive_is_not_reused_or_replaced_and_partials_are_bo
         backup_hermes_if_changed(str(profile), str(dest))
     assert len(list(dest.iterdir())) == 4
     assert final.read_bytes() == sentinel
+
+
+def test_interrupted_publication_needs_no_partial_alias_cleanup(setup_plugin):
+    from skillstore.backup import backup_hermes_if_changed
+    from skillstore.restore import restore_hermes
+
+    _, profile, skill, dest, _ = setup_plugin
+    # Exit the child immediately after the real filesystem call installs the
+    # final name, before it can do cleanup, fsync the directory, or return JSON.
+    child = subprocess.run([sys.executable, '-c', '''
+import os
+import sys
+from skillstore import _submit
+
+
+def exit_after_publish(call):
+    def publish(*args, **kwargs):
+        call(*args, **kwargs)
+        os._exit(73)
+    return publish
+
+
+os.link = exit_after_publish(os.link)
+_submit.rename_noreplace = exit_after_publish(_submit.rename_noreplace)
+from skillstore.backup import backup_hermes_if_changed
+backup_hermes_if_changed(*sys.argv[1:])
+''', str(profile), str(dest)], capture_output=True, timeout=30, check=False)
+    assert child.returncode == 73, child.stderr
+    assert not child.stdout
+    final, = archives(dest)
+    original = final.read_bytes()
+    digest = hashlib.sha256(original).hexdigest()
+    assert final.name == f'hermes-auto-{digest}.tar.gz'
+    assert final.stat().st_nlink == 1
+    assert set(dest.iterdir()) == {final}
+
+    # A fresh attempt reuses exactly the published bytes, without manual work.
+    retry = backup_hermes_if_changed(str(profile), str(dest))
+    assert retry == {'archive': str(final), 'sha256': digest, 'files': 1, 'created': False}
+    assert set(dest.iterdir()) == {final}
+    assert final.read_bytes() == original
+    restored = Path(restore_hermes(str(final), digest, str(dest / 'recovered'))['skills'])
+    assert (restored / 'category/fixture/SKILL.md').read_bytes() == (skill / 'SKILL.md').read_bytes()
+
+
+def test_legacy_archive_with_moved_staging_alias_stays_blocked_until_verified_unlink(setup_plugin):
+    from skillstore.backup import backup_hermes_if_changed
+
+    _, profile, _, dest, _ = setup_plugin
+    saved = backup_hermes_if_changed(str(profile), str(dest))
+    final = Path(saved['archive'])
+    partial = dest / '.skillstore-auto-backup-interrupted.partial'
+    os.link(final, partial)
+    quarantine = dest / 'quarantine'
+    quarantine.mkdir(mode=0o700)
+    alias = partial.rename(quarantine / partial.name)
+    with pytest.raises(ValueError, match='existing automatic backup failed verification'):
+        backup_hermes_if_changed(str(profile), str(dest))
+    # Moving a name on this filesystem did not remove a link. Verify the
+    # identity and intact content before removing only the extra alias.
+    assert final.samefile(alias) and final.stat().st_nlink == 2
+    assert hashlib.sha256(final.read_bytes()).hexdigest() == saved['sha256']
+    alias.unlink()
+    assert final.stat().st_nlink == 1
+    assert backup_hermes_if_changed(str(profile), str(dest)) == {**saved, 'created': False}
+
+
+def test_automatic_backup_refuses_nonatomic_fallback(setup_plugin, monkeypatch):
+    from skillstore import backup
+    from skillstore._submit import AtomicPublishUnavailable
+
+    _, profile, _, dest, _ = setup_plugin
+
+    def unavailable(*_args):
+        raise AtomicPublishUnavailable('exclusive rename is unavailable')
+
+    monkeypatch.setattr(backup, 'rename_noreplace', unavailable, raising=False)
+    with pytest.raises(AtomicPublishUnavailable, match='exclusive rename is unavailable'):
+        backup.backup_hermes_if_changed(str(profile), str(dest))
+    assert not archives(dest)
+    partial, = dest.iterdir()
+    assert partial.name.startswith('.skillstore-auto-backup-') and partial.name.endswith('.partial')
+    assert partial.stat().st_mode & 0o777 == 0o600

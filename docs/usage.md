@@ -731,13 +731,29 @@ soulsteads-skillstore backup-hermes --profile-root /path/to/hermes-profile \
 ```
 
 A hook checks synchronously, with a 30-second subprocess limit. Backup errors
-are logged and do not undo or fail a Hermes skill edit. Failed attempts can
-leave owner-only `.skillstore-auto-backup-*.partial` files; after three such
-files, inspect and move the failed partials aside before retrying. Do not
-remove verified archives as part of that recovery. This is best-effort local
-recovery, not an atomic snapshot across concurrent writers, an off-host
-backup, or a sync to the registry's private **Agent skills** library. Nothing
-is submitted to the shared catalog, and old backups are not pruned.
+are logged and do not undo or fail a Hermes skill edit. Automatic backups need
+an atomic no-replace rename on the destination filesystem (supported on Linux
+and macOS); they refuse to publish if it is unavailable. Failed attempts can
+leave owner-only `.skillstore-auto-backup-*.partial` files. After three such
+files, stop backup writers and inspect the partials. Move aside only ordinary,
+single-link partials before retrying; do not remove verified archives.
+
+An archive made by an earlier hard-link-based build can still have an extra
+staging link, even if the partial was moved elsewhere on the same filesystem.
+Automatic backups refuse to reuse a multiply linked archive. With writers
+stopped, verify the final archive's SHA-256 against its name and confirm the
+suspected partial and final name are both regular, owner-private files with
+the same device and inode and exactly two links. If you want to retain the
+partial separately, copy it into a private directory as a new file and verify
+its digest; renaming it does not remove the link. Unlink **only the verified
+partial alias**, not the digest-named archive. Confirm the final archive now
+has one link and the same SHA-256 before trying again. If you cannot identify
+that extra link, preserve the files and investigate rather than guessing.
+
+This is best-effort local recovery, not an atomic snapshot across concurrent
+writers, an off-host backup, or a sync to the registry's private **Agent
+skills** library. Nothing is submitted to the shared catalog, and old backups
+are not pruned.
 
 ### Recover a managed target or registry
 

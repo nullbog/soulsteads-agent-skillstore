@@ -20,6 +20,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from ._submit import rename_noreplace
+
 
 _MAX_FILES = 10_000
 _MAX_ENTRIES = 20_000
@@ -361,10 +363,15 @@ def _archive_skills(source_path, destination_path, *, output_name=None, name_for
                 not _same_object(written, os.stat(partial, dir_fd=destination_fd, follow_symlinks=False))):
             raise ValueError("backup staging file changed while archiving")
         receipt = {"archive": f"{destination_path}/{output_name}", "sha256": archive_sha256, "files": budget.files}
-        # Same directory, atomic no-replace. A failure before linking never
-        # exposes an incomplete archive under its final name.
+        # Automatic archives must never have a published name plus a staging
+        # hard link after interruption. The exclusive rename consumes the
+        # staging name atomically; do not fall back to link-plus-unlink.
         try:
-            os.link(partial, output_name, src_dir_fd=destination_fd, dst_dir_fd=destination_fd, follow_symlinks=False)
+            if deduplicate:
+                rename_noreplace(destination_fd, partial, destination_fd, output_name)
+            else:
+                os.link(partial, output_name, src_dir_fd=destination_fd, dst_dir_fd=destination_fd,
+                        follow_symlinks=False)
         except FileExistsError:
             if not deduplicate:
                 raise
@@ -378,11 +385,12 @@ def _archive_skills(source_path, destination_path, *, output_name=None, name_for
             if not _same_object(existing, os.stat(output_name, dir_fd=destination_fd, follow_symlinks=False)):
                 raise ValueError("existing automatic backup changed while verifying")
             return {**receipt, "created": False}
-        named_output = os.stat(output_name, dir_fd=destination_fd, follow_symlinks=False)
-        if named_output.st_nlink != 2 or not _same_object(os.fstat(output_fd), named_output):
-            raise ValueError("output changed while publishing backup")
-        # Cleanup is only on the success path in an operator-owned private directory.
-        os.unlink(partial, dir_fd=destination_fd)
+        if not deduplicate:
+            named_output = os.stat(output_name, dir_fd=destination_fd, follow_symlinks=False)
+            if named_output.st_nlink != 2 or not _same_object(os.fstat(output_fd), named_output):
+                raise ValueError("output changed while publishing backup")
+            # Preserve the existing manual and tracking publication protocol.
+            os.unlink(partial, dir_fd=destination_fd)
         os.fsync(destination_fd)
         _require_current_directory(destination_path, destination_fd)
         _private_directory(destination_fd)

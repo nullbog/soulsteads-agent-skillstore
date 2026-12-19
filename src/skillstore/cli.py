@@ -63,7 +63,9 @@ def parser():
     q = s.add_parser("validate"); q.add_argument("path")
     q = s.add_parser("backup-hermes", help="write a private, local skills-only archive")
     q.add_argument("--profile-root", required=True)
-    q.add_argument("--output", required=True)
+    outputs = q.add_mutually_exclusive_group(required=True)
+    outputs.add_argument("--output")
+    outputs.add_argument("--if-changed-to", help="keep distinct automatic archives in an existing private directory")
     q = s.add_parser("restore-hermes", help="verify and recover a backup into a new private directory")
     q.add_argument("archive")
     q.add_argument("--sha256", required=True)
@@ -168,7 +170,9 @@ def execute(a):
     if c == "target":
         return plan_target(a.harness, a.scope, a.root)
     if c == "backup-hermes":
-        from .backup import backup_hermes
+        from .backup import backup_hermes, backup_hermes_if_changed
+        if a.if_changed_to is not None:
+            return backup_hermes_if_changed(a.profile_root, a.if_changed_to)
         return backup_hermes(a.profile_root, a.output)
     if c == "restore-hermes":
         from .restore import restore_hermes

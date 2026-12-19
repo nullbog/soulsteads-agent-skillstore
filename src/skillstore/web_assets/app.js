@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const tabs = [...$('tabs').querySelectorAll('button')];
 let session, section, revision = 0, detail = 0;
+let hasProposalDraft;
 
 function el(tag, text, cls) {
   const n = document.createElement(tag);
@@ -36,6 +37,8 @@ function field(form, title, type, required = false, choices = [], selected) {
 function pre(value) {
   return el('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
+class RpcRejection extends Error {}
+
 async function rpc(active, method, params = {}) {
   if (session !== active) throw new Error('Disconnected.');
   const res = await fetch('/v1/rpc', {
@@ -43,9 +46,17 @@ async function rpc(active, method, params = {}) {
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${active.token}` },
     body: JSON.stringify({ method, params }), signal: active.controller.signal,
   });
-  if (res.status === 401 || res.status === 403) throw new Error('Access denied. Check your token and role.');
+  if (res.status === 401 || res.status === 403) {
+    throw new RpcRejection('Access denied. Check your token and role.');
+  }
   const data = await res.json();
-  if (!res.ok || !data.ok) throw new Error(data.message || `Request failed (${res.status}).`);
+  if (!res.ok || !data.ok) {
+    const message = data.message || `Request failed (${res.status}).`;
+    if (data.ok === false && [400, 404, 409, 413, 422].includes(res.status)) {
+      throw new RpcRejection(message);
+    }
+    throw new Error(message);
+  }
   return data.result;
 }
 function reset() {
@@ -99,9 +110,17 @@ $('connect').addEventListener('submit', async (e) => {
   }
 });
 $('disconnect').addEventListener('click', () => { reset(); $('token').focus(); });
-$('close').addEventListener('click', () => $('detail').close());
+function mayCloseDetail() {
+  if (session?.writing) return false;
+  return !hasProposalDraft?.() || window.confirm('Discard this unsent improvement proposal?');
+}
+$('close').addEventListener('click', () => { if (mayCloseDetail()) $('detail').close(); });
+$('detail').addEventListener('cancel', event => { if (!mayCloseDetail()) event.preventDefault(); });
 $('detail').addEventListener('close', () => {
-  if (!$('detail').open) { detail++; $('detail-content').replaceChildren(); $('detail-status').textContent = ''; }
+  if (!$('detail').open) {
+    hasProposalDraft = undefined;
+    detail++; $('detail-content').replaceChildren(); $('detail-status').textContent = '';
+  }
 });
 window.addEventListener('pagehide', reset);
 for (const tab of tabs) tab.addEventListener('click', () => navigate(tab.dataset.section));
@@ -165,7 +184,7 @@ async function navigate(next) {
           card.append(el('h3', catalog ? item.name : item.skill || item.id),
             el('p', catalog ? item.description : `${item.status} · ${item.id}`));
           if (catalog && item.latest_reviewed) card.append(el('small', `Reviewed: ${item.latest_reviewed}`));
-          card.append(button(catalog ? 'View skill' : 'Review proposal', () => openDetail(catalog, item)));
+          card.append(button(catalog ? 'View skill' : active.tracked.review ? 'Review proposal' : 'View proposal', () => openDetail(catalog, item)));
           grid.append(card);
         }
       } catch (error) { if (current()) status.textContent = error.message; }
@@ -216,9 +235,11 @@ function releaseUpload(view, active, current, status, revisionCounter) {
     if (!current() || active.writing) return;
     active.writing = true;
     status.textContent = 'Submitting package…';
+    let started = false;
     try {
       const package_b64 = await encodePackage(file);
       if (!current()) return;
+      started = true;
       const result = await rpc(active, 'submit', { package_b64, version, changelog, ...provenance(uri, revision) });
       if (current()) {
         const refresh = navigate('catalog');
@@ -231,7 +252,11 @@ function releaseUpload(view, active, current, status, revisionCounter) {
     } catch (error) {
       if (current()) {
         status.textContent = '';
-        showError(`Release candidate was not submitted: ${error.message}`);
+        if (!started || error instanceof RpcRejection) {
+          showError(`Release candidate was not submitted: ${error.message}`);
+        } else {
+          showError(`Could not confirm submission for version ${version}. Check the catalog with Include unreviewed before retrying.`);
+        }
       }
     } finally { active.writing = false; }
   }, 'primary', {errorId: 'release-upload-error'});
@@ -707,6 +732,7 @@ function metadata(rows) {
 }
 
 async function openTrackedReview(item) {
+  hasProposalDraft = undefined;
   const active = session, version = ++detail;
   const dialog = $('detail'), view = $('detail-content'), status = $('detail-status');
   const current = () => session === active && version === detail && dialog.open;
@@ -793,6 +819,7 @@ function action(parent, label, fields, execute, tone = 'primary', {errorId} = {}
   const details = el('details'), form = el('form', null, 'action');
   details.append(el('summary', label), form);
   const inputs = fields.map(spec => field(form, ...spec));
+  const defaults = inputs.map(input => input.value);
   for (const input of inputs) if (input.type === 'file') input.accept = '.tar.gz,.tgz';
   const confirm = field(form, 'Confirm this registry change', 'checkbox', true);
   const submit = el('button', label, tone);
@@ -822,6 +849,8 @@ function action(parent, label, fields, execute, tone = 'primary', {errorId} = {}
     try { await execute(inputs.map((input) => input.type === 'file' ? input.files[0] : input.value.trim()), {showError}); }
     finally { confirm.checked = false; submit.disabled = false; }
   });
+  return () => confirm.checked || inputs.some((input, i) =>
+    input.type === 'file' ? input.files.length > 0 : input.value !== defaults[i]);
 }
 
 async function openDetail(catalog, item, targetVersion = null) {
@@ -862,7 +891,10 @@ async function openDetail(catalog, item, targetVersion = null) {
       if (!current()) return;
       const output = el('div');
       view.append(pre(p), button('Show proposed changes', () => inspect('proposal_diff', { proposal_id: id }, output)), output);
-      if (p.status === 'open') {
+      if (p.status === 'open' && !active.tracked.review) {
+        view.append(el('p', 'Read-only: only reviewers can decide this proposal.'));
+      }
+      if (p.status === 'open' && active.tracked.review) {
         action(view, 'Accept and publish proposal', [['Release version', 'text', true], ['Changelog', 'textarea'], ['Review note', 'textarea']],
           ([version, changelog, note]) => change('decide_proposal', { proposal_id: id, decision: 'accept', version, changelog, note }), 'primary');
         action(view, 'Reject proposal', [['Review note', 'textarea']],
@@ -875,7 +907,7 @@ async function openDetail(catalog, item, targetVersion = null) {
       const bases = skill.versions.filter(release => ['reviewed', 'withdrawn'].includes(release.status));
       if (bases.length) {
         const reviewed = skill.latest_reviewed || bases[0].version;
-        action(view, 'Propose an improvement', [
+        hasProposalDraft = action(view, 'Propose an improvement', [
           ['Base release', 'select', true, bases.map(base => [base.version, `${base.version} · ${base.status}`]), reviewed],
           packageField, ['Rationale', 'textarea', true], ...provenanceFields,
         ], ([base_version, file, rationale, uri, sourceRevision]) => change('propose', async () => ({
@@ -901,7 +933,10 @@ async function openDetail(catalog, item, targetVersion = null) {
         if (skill.latest_reviewed && version !== skill.latest_reviewed) row.append(button('Compare to latest reviewed', () =>
           inspectRow('diff', { name, from_version: skill.latest_reviewed, to_version: version })));
         row.append(output);
-        if (status === 'pending') for (const decision of ['approve', 'reject']) {
+        if (status === 'pending' && !active.tracked.review) {
+          row.append(el('p', 'Read-only: only reviewers can decide this release.'));
+        }
+        if (status === 'pending' && active.tracked.review) for (const decision of ['approve', 'reject']) {
           action(row, decision === 'approve' ? 'Approve release' : 'Reject release', [['Review note', 'textarea']],
             ([note]) => change('review', { name, version, decision, note }), decision === 'approve' ? 'primary' : 'danger');
         }

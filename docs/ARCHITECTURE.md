@@ -1,5 +1,7 @@
 # Architecture
 
+**[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
+
 Agent Skillstore distributes ordinary Agent Skills as reviewed, versioned
 packages while keeping installation and recovery local to a selected skills
 directory. It is not an agent runtime: copying a skill does not execute it,

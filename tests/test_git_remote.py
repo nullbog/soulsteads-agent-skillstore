@@ -52,7 +52,9 @@ def commit_skill(repo, text):
 
 def invoke(store, *args):
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / 'src'))
-    return subprocess.run([sys.executable, '-B', '-m', 'skillstore', '--store', str(store.root),
+    candidate = env.get('SKILLSTORE_TEST_NATIVE')
+    entry_point = [str(Path(candidate).resolve(strict=True))] if candidate else [sys.executable, '-B', '-m', 'skillstore']
+    return subprocess.run([*entry_point, '--store', str(store.root),
                            '--actor', 'author', *map(str, args)], env=env, capture_output=True,
                           text=True, timeout=45)
 

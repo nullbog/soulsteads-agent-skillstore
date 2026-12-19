@@ -1,0 +1,17 @@
+# Local qualification only: stage just the reviewed candidate .deb as candidate.deb.
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+LABEL org.opencontainers.image.source="https://github.com/soulsteads/soulsteads-agent-skillstore"
+RUN --mount=type=bind,source=candidate.deb,target=/tmp/candidate.deb \
+    apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git tini /tmp/candidate.deb \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 app \
+    && useradd --uid 10001 --gid 10001 --home-dir /data/home --no-create-home app \
+    && install -d -m 0700 -o 10001 -g 10001 /data /data/home
+ENV HOME=/data/home SKILLSTORE_STORE=/data/registry \
+    PATH=/usr/lib/soulsteads-agent-skillstore-native-candidate/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+USER 10001:10001
+WORKDIR /data
+EXPOSE 8765
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/lib/soulsteads-agent-skillstore-native-candidate/bin/soulsteads-skillstore"]
+CMD ["--help"]

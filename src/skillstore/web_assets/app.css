@@ -1,15 +1,15 @@
 :root {
   color-scheme: light;
   font: 16px/1.55 system-ui, sans-serif;
-  --ss-canvas: #f5f7fb;
+  --ss-canvas: #f3f5f7;
   --ss-surface: #fff;
-  --ss-ink: #14213a;
-  --ss-muted: #4c5c75;
-  --ss-border: #dbe4f0;
-  --ss-action: #4338ca;
-  --ss-action-hover: #3730a3;
-  --ss-selected: #eeedff;
-  --ss-border-strong: #7889a3;
+  --ss-ink: #152333;
+  --ss-muted: #526274;
+  --ss-border: #d8e0e8;
+  --ss-action: #146254;
+  --ss-action-hover: #0d5146;
+  --ss-selected: #e8f3ef;
+  --ss-border-strong: #637986;
   --ss-primary: var(--ss-action);
   --ss-primary-hover: var(--ss-action-hover);
   --ss-primary-soft: var(--ss-selected);
@@ -56,9 +56,9 @@ body { margin: 0; background: var(--ss-canvas); color: var(--ss-ink); }
 }
 .topbar button:hover:not(:disabled) {
   background: #263754;
-  border-color: #c7d2fe;
+  border-color: #a6f0d7;
 }
-.topbar button:focus-visible { outline-color: #c7d2fe; }
+.topbar button:focus-visible { outline-color: #a6f0d7; }
 .brand, .dialog-header { display: flex; align-items: center; gap: .8rem; }
 .mark {
   display: block;
@@ -67,7 +67,7 @@ body { margin: 0; background: var(--ss-canvas); color: var(--ss-ink); }
   height: 2.9rem;
   object-fit: contain;
 }
-.brand small { color: #c7d2fe; font-size: .68rem; letter-spacing: .16em; }
+.brand h1 { font-size: 1.1rem; }
 h1, h2, h3, h4, p { margin: 0 0 .6rem; }
 h1 { font-size: 1.35rem; line-height: 1.2; margin: 0; }
 h2 { letter-spacing: -.015em; }
@@ -129,6 +129,7 @@ h2 { letter-spacing: -.015em; }
   background: var(--ss-surface);
   box-shadow: 0 4px 14px rgb(20 33 58 / 5%);
 }
+#tabs button svg { vertical-align: middle; margin-inline-end: .2rem; }
 #tabs button {
   min-width: 0;
   min-height: 2.75rem;
@@ -165,7 +166,7 @@ button.primary:hover:not(:disabled) { border-color: var(--ss-action-hover); back
 button.secondary { background: var(--ss-surface); color: var(--ss-action-hover); }
 button.danger { border-color: #bf6b78; color: var(--ss-danger); }
 button.danger:hover:not(:disabled) { border-color: var(--ss-danger); background: #fff1f2; }
-:focus-visible { outline: 3px solid var(--ss-primary); outline-offset: 3px; }
+:focus-visible { outline: 3px solid #1261c1; outline-offset: 3px; }
 label { display: block; font-weight: 650; margin: .35rem 0; }
 input:not([type=checkbox]), textarea {
   display: block;
@@ -305,24 +306,36 @@ pre {
 
 
 /* Soulsteads shared Gateway visual language */
-:root {
-  --soul-canvas: #f3f5f7;
-  --soul-surface: #fff;
-  --soul-text: #152333;
-  --soul-secondary: #526274;
-  --soul-border: #d8e0e8;
-  --soul-accent: #146254;
-  --soul-accent-hover: #0d5146;
-  --soul-soft: #e8f3ef;
-  --soul-focus: #1261c1;
-  --soul-rail: #132131;
-  color-scheme: light;
+
+
+.documentation-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: .65rem;
+  color: #a6f0d7;
+  font-weight: 600;
+  font-size: .9rem;
+  text-underline-offset: .2em;
 }
-html { background: var(--soul-canvas); }
-body { color: var(--soul-text); background: var(--soul-canvas); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-a { color: var(--soul-accent); }
-a:hover { color: var(--soul-accent-hover); }
-button, input, select, textarea { font: inherit; }
-:where(button, input, select, textarea, a, [tabindex]):focus-visible { outline: 3px solid var(--soul-focus); outline-offset: 2px; }
-.documentation-link { display: inline-flex; align-items: center; margin: .75rem; padding: .45rem .75rem; border: 1px solid var(--soul-border); border-radius: .5rem; background: var(--soul-surface); font-weight: 600; }
-@media (max-width: 40rem) { .documentation-link { margin: .5rem; } }
+.documentation-link:hover { color: white; }
+.documentation-link:focus-visible { outline: 3px solid #a6f0d7; outline-offset: -2px; }
+
+.topbar-inner { flex-wrap: wrap; padding-block: .5rem; }
+.documentation-link { margin-inline-start: auto; }
+.topbar { background: #132131; }
+.welcome { box-shadow: var(--ss-shadow); }
+@media (max-width: 32rem) {
+  .brand { flex-basis: 100%; }
+  .documentation-link { margin: 0; padding-inline: 0; }
+}
+
+.brand .suite-label {
+  display: block;
+  color: #a6f0d7;
+  font-size: .7rem;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}

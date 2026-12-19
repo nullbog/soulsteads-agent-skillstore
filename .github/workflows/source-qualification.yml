@@ -51,6 +51,9 @@ jobs:
             tests/test_service.py \
             tests/test_targets.py \
             tests/test_tracking.py \
+            tests/test_hermes_plugin.py \
+            tests/test_hermes_automatic_backup.py \
+            tests/test_skill_backup.py \
             tests/test_lifecycle.py \
             tests/test_issue_regressions.py \
             tests/test_git_remote.py \

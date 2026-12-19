@@ -7,6 +7,7 @@ on:
       - 'src/skillstore/**'
       - 'tests/test_management_browser.py'
       - 'tests/test_git_remote.py'
+      - 'scripts/qualify_release.py'
       - '.github/workflows/rust-parity.yml'
   push:
     branches: [main]
@@ -15,6 +16,7 @@ on:
       - 'src/skillstore/**'
       - 'tests/test_management_browser.py'
       - 'tests/test_git_remote.py'
+      - 'scripts/qualify_release.py'
       - '.github/workflows/rust-parity.yml'
 
 permissions:
@@ -38,6 +40,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Verify candidate checkout
         run: test "$(git rev-parse HEAD)" = "$SKILLSTORE_CI_REVISION"
+      - name: Check Python and Rust web assets match
+        run: diff -qr src/skillstore/web_assets rust/web_assets
       - name: Cache Cargo dependencies and build outputs
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

@@ -235,6 +235,9 @@ The catalog lists the latest reviewed release of each eligible skill. Its
 bound to that version; a still-reviewed older version can be read by its URI.
 The paginated `resources/list` includes every file of each eligible reviewed
 version, while `skills/list` shows the latest reviewed release of each skill.
+Both Python and Rust report AAC audio as `audio/aac` and SRT captions as
+`text/plain` in resource listings and reads. Compressed files retain their
+stored bytes.
 Clients receive a complete per-file SHA-256 manifest and fetch only the files
 they need. Pending and withdrawn packages are not served. Access is checked on
 every request. Only enable this on a registry where clients may read every

@@ -17,6 +17,15 @@ case "$(uname -s):$(uname -m)" in
     Darwin:x86_64) platform=macos-x86_64 ;;
     *) exit 2 ;;
 esac
+if [[ "$channel" == rust && "$platform" == linux-* ]]; then
+    minimum='^glibc ([0-9]{1,4})\.([0-9]{1,4})(\.[0-9]{1,4})?$'
+    if ! libc=$(LC_ALL=C getconf GNU_LIBC_VERSION 2>/dev/null) ||
+        [[ ! "$libc" =~ $minimum ]] ||
+        (( 10#${BASH_REMATCH[1]} < 2 || (10#${BASH_REMATCH[1]} == 2 && 10#${BASH_REMATCH[2]} < 39) )); then
+        printf 'Skillstore Rust preview on Linux requires glibc 2.39 or later.\n' >&2
+        exit 2
+    fi
+fi
 bundle="$name-$version-$platform"
 archive="$bundle.tar.gz"
 base="https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/$tag"
@@ -34,7 +43,21 @@ if [[ "$channel" == stable ]]; then
     "${PYTHON:-python3.12}" --version >/dev/null
     PYTHON="${PYTHON:-python3.12}" bash "$work/$bundle/install.sh" "$prefix"
 else
+    # Smoke the verified payload before creating the user's prefix.
+    preview="$work/$bundle/bin/soulsteads-skillstore-rust"
+    test "$("$preview" --version)" = "skillstore-rust $version"
+    "$preview" --help >/dev/null
     mkdir "$prefix"
+    # Roll back only the directory this process just created. Do not remove a
+    # moved/replaced prefix, or walk through a user-controlled symlink.
+    identity=$(ls -di -- "$prefix")
+    cleanup_preview() {
+        if [[ ! -L "$prefix" && -d "$prefix" && $(ls -di -- "$prefix") == "$identity" ]]; then
+            rm -rf -- "$prefix"
+        fi
+        rm -rf -- "$work"
+    }
+    trap cleanup_preview EXIT
     cp -R "$work/$bundle/." "$prefix/"
-    "$prefix/bin/soulsteads-skillstore-rust" --version
+    trap 'rm -rf -- "$work"' EXIT
 fi

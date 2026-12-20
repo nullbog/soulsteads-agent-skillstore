@@ -2,6 +2,11 @@ name: Skillstore release channels
 
 on:
   pull_request:
+  push:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - '.github/workflows/release-channels.yml'
   workflow_dispatch:
     inputs:
       channel:
@@ -24,12 +29,12 @@ permissions:
 jobs:
   package:
     runs-on: ${{ matrix.runner }}
-    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
+    if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
-        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust"]' || format('["{0}"]', inputs.channel)) }}
+        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust"]' || github.event_name == 'push' && '["rust"]' || format('["{0}"]', inputs.channel)) }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -40,6 +45,15 @@ jobs:
       - uses: astral-sh/setup-uv@6b9c6063abd6010835644d4c2e1bef4cf5cd0fca
         with:
           enable-cache: false
+      - name: Cache locked Rust release dependencies
+        if: matrix.channel == 'rust'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: release-native-${{ matrix.runner }}-${{ hashFiles('rust/Cargo.lock') }}
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Verify the selected tag
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -57,6 +71,11 @@ jobs:
           if tag != expected:
               raise SystemExit("tag does not match the selected package version")
           PY
+      - name: Check offline draft attachment recovery
+        if: matrix.runner == 'ubuntu-24.04' && matrix.channel == 'stable'
+        run: |
+          python3 -B tests/test_release_attachment.py
+          python3 -B tests/test_release_installer.py
       - name: Hosted package and actual installation smoke
         env:
           CHANNEL: ${{ matrix.channel }}
@@ -90,6 +109,7 @@ jobs:
           if-no-files-found: error
 
   collect:
+    if: github.event_name != 'push'
     needs: package
     runs-on: ubuntu-24.04
     strategy:
@@ -127,6 +147,7 @@ jobs:
           if-no-files-found: error
 
   brew-smoke:
+    if: github.event_name != 'push'
     needs: collect
     timeout-minutes: 90
     strategy:
@@ -175,6 +196,9 @@ jobs:
     concurrency:
       group: skillstore-release-${{ inputs.tag }}
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: verified-release-assets-${{ inputs.channel }}
@@ -184,16 +208,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           RELEASE_TAG: ${{ inputs.tag }}
-        working-directory: release-assets
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
-          sha256sum --strict --check SHA256SUMS
           refs=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF" "$GITHUB_REF^{}")
           direct=$(awk -v ref="$GITHUB_REF" '$2 == ref {print $1}' <<<"$refs")
           peeled=$(awk -v ref="$GITHUB_REF^{}" '$2 == ref {print $1}' <<<"$refs")
           [[ "${peeled:-$direct}" == "$GITHUB_SHA" ]]
-          release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName)
-          jq -e --arg channel "$RELEASE_CHANNEL" --arg tag "$RELEASE_TAG" \
-            '.tagName == $tag and .isDraft and .isPrerelease == ($channel == "rust")' <<<"$release"
-          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -- ./*
+          python3 scripts/attach-release.py "$RELEASE_CHANNEL" "$RELEASE_TAG" release-assets

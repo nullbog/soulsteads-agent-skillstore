@@ -28,13 +28,37 @@ def main():
         assert re.fullmatch(r"[0-9a-f]{64}", digest) and filename not in checksums
         checksums[filename] = digest
     repo = "https://github.com/soulsteads/soulsteads-agent-skillstore"
-    text = [
+    text = []
+    if not stable:
+        text += [
+            'require "open3"',
+            '',
+            'class SkillstoreGlibcRequirement < Requirement',
+            '  fatal true',
+            '  satisfy(build_env: false) do',
+            '    begin',
+            '      output, status = Open3.capture2({"LC_ALL" => "C"}, "/usr/bin/getconf", "GNU_LIBC_VERSION")',
+            r'      match = /\Aglibc ([0-9]{1,4})\.([0-9]{1,4})(?:\.[0-9]{1,4})?\n?\z/.match(output)',
+            '      status.success? && match && ([match[1].to_i, match[2].to_i] <=> [2, 39]) >= 0',
+            '    rescue SystemCallError',
+            '      false',
+            '    end',
+            '  end',
+            '  def message',
+            '    "Skillstore Rust preview on Linux requires glibc 2.39 or later."',
+            '  end',
+            'end',
+            '',
+        ]
+    text += [
         f"class {klass} < Formula",
         '  desc "Soulsteads Agent Skillstore' + ("" if stable else " native preview") + '"',
         f'  homepage "{repo}"', f'  version "{args.version}"', '  license "Apache-2.0"',
     ]
     if stable:
         text.append('  depends_on "python@3.12"')
+    if not stable:
+        text += ['  on_linux do', '    depends_on SkillstoreGlibcRequirement', '  end']
     for platform, (os, cpu) in PLATFORMS.items():
         asset = f"{name}-{args.version}-{platform}.tar.gz"
         text += [f"  {os} do", f"    {cpu} do", f'      url "{repo}/releases/download/{tag}/{asset}"',

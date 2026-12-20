@@ -11,6 +11,11 @@ GitHub prerelease, then let stable continue to resolve as latest.
 | Stable | `scripts/install-release.sh stable /absolute/new-prefix` | `soulsteads-agent-skillstore` | `soulsteads-agent-skillstore` | `soulsteads-skillstore`, `skillstore` |
 | Rust preview | `scripts/install-release.sh rust /absolute/new-prefix` | `soulsteads-agent-skillstore-rust` | `soulsteads-agent-skillstore-rust` | `soulsteads-skillstore-rust` |
 
+Linux AMD64 and ARM64 Rust preview packages support glibc 2.39 and newer.
+The Bash and Homebrew installers reject older or unavailable glibc before
+installing the payload. This is a supported-host floor even on machines
+where a particular command can run with an older loader.
+
 Add each chosen prefix's `bin` to PATH. The preview does not own the stable
 command names. Use a distinct explicit registry store for preview testing.
 The existing `install.sh` remains the pinned stable wheel quickstart for

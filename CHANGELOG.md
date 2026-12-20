@@ -11,6 +11,8 @@
 ## Rust 0.2.0-beta.1
 
 - First opt-in GitHub prerelease for the native Skillstore preview.
+- Linux AMD64 and ARM64 preview installations require glibc 2.39 or newer.
+  Bash and Homebrew check the supported floor before installing.
 - Use `soulsteads-skillstore-rust` with a separate store during preview. The
   stable Python commands, packages, and default download channel are preserved.
 

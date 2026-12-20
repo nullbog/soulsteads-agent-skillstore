@@ -7,8 +7,9 @@
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-skillstore/actions/workflows/source-qualification.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-skillstore/actions/workflows/source-qualification.yml)
 
-Review, share, and install versioned agent skills. See exactly what was approved
-and preview changes before installing. Skillstore works on its own.
+**Share agent skills your team can review before putting them to work.**
+
+When someone updates a release checklist or review skill, see what changed and which version was approved before installing it. If it doesn’t work for your team, restore the previous setup from a backup. Skillstore works on its own.
 
 ## Quickstart
 

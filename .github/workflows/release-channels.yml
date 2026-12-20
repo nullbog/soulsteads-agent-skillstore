@@ -5,7 +5,12 @@ on:
   push:
     branches: [main]
     paths:
-      - 'rust/**'
+      - 'rust/Cargo.lock'
+      - 'rust/Cargo.toml'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
+      - 'rust/rust-toolchain'
+      - 'rust/rust-toolchain.toml'
       - '.github/workflows/release-channels.yml'
   workflow_dispatch:
     inputs:

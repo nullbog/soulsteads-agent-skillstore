@@ -22,6 +22,23 @@ The existing `install.sh` remains the pinned stable wheel quickstart for
 its original release. Use the channel installer for the versions above.
 Neither installer starts a service.
 
+In Bash on Intel macOS with existing Python.org 3.12 or older OpenSSL command
+links, install the Brew dependencies without linking them globally before
+installing the stable formula. This preserves existing command links.
+
+```sh
+dependencies=$(brew deps --include-build python@3.12)
+while IFS= read -r dependency; do
+  case "$dependency" in
+    openssl|openssl@[0-9]*) brew install --skip-link "$dependency" </dev/null ;;
+  esac
+done <<< "$dependencies"
+brew install --skip-link python@3.12
+```
+
+The stable formula selects Brew’s `python@3.12` through its private opt
+path and installs PyYAML from the verified archive wheelhouse.
+
 Each GitHub release distributes one `SHA256SUMS`, four platform archives,
 and its own formula. Stable also distributes its Python wheel, source
 distribution and architecture-independent Debian package. The preview

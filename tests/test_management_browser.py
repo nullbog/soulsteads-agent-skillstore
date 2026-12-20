@@ -1,5 +1,6 @@
 import base64
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import re
@@ -286,7 +287,10 @@ def test_browser_publishes_package_and_proposal_with_review(tmp_path):
             page.get_by_label('Include unreviewed').check()
             page.get_by_role('button', name='Apply filters').click()
             page.get_by_role('button', name='View skill').click()
-            submit(action('Approve release'), 'Approve release')
+            approval = action('Approve release')
+            pending = page.get_by_role('heading', name='1.0.0 · pending').locator('xpath=..')
+            browser_api.expect(pending.get_by_text('Preview installation and recovery', exact=True)).to_have_count(0)
+            submit(approval, 'Approve release')
             browser_api.expect(page.locator('#status')).to_have_text('Registry updated.')
             assert store.release('sample-skill', '1.0.0')['status'] == 'reviewed'
 
@@ -294,8 +298,19 @@ def test_browser_publishes_package_and_proposal_with_review(tmp_path):
             connect(author)
             page.get_by_role('button', name='View skill').click()
             proposal = action('Propose an improvement')
-            upload(proposal, proposed)
+            upload(proposal, b'not a skill archive')
             proposal.get_by_label('Rationale').fill('Explain the sample more clearly.')
+            submit(proposal, 'Propose an improvement')
+            package_input = proposal.get_by_label('Skill package (.tar.gz)')
+            feedback = proposal.get_by_role('alert')
+            browser_api.expect(feedback).to_contain_text('unreadable package archive')
+            browser_api.expect(package_input).to_be_focused()
+            browser_api.expect(package_input).to_have_attribute('aria-invalid', 'true')
+            assert package_input.get_attribute('aria-describedby') == feedback.get_attribute('id')
+            assert feedback.evaluate('(element) => element.getBoundingClientRect().bottom <= innerHeight')
+            assert store.list_proposals(skill='sample-skill') == []
+            upload(proposal, proposed)
+            browser_api.expect(feedback).to_be_hidden()
             submit(proposal, 'Propose an improvement')
             browser_api.expect(page.locator('#status')).to_contain_text('submitted for review')
             (record,) = store.list_proposals(skill='sample-skill')
@@ -317,6 +332,26 @@ def test_browser_publishes_package_and_proposal_with_review(tmp_path):
             page.get_by_role('button', name='Global catalog', exact=True).click()
             page.get_by_role('button', name='View skill').click()
             row = page.get_by_role('heading', name='1.1.0 · reviewed').locator('xpath=..')
+            summary = row.get_by_text('Preview installation and recovery', exact=True)
+            summary.focus()
+            summary.press('Enter')
+            commands = summary.locator('xpath=..').locator('pre')
+            browser_api.expect(commands.first).to_be_visible()
+            browser_api.expect(commands).to_have_text([
+                '''soulsteads-skillstore --store "$SKILLSTORE_STORE" preview 'sample-skill' --version '1.1.0' --target "$SKILLS_DIR"''',
+                '''soulsteads-skillstore rollback 'sample-skill' "$PREVIOUS_VERSION" --target "$SKILLS_DIR"''',
+            ])
+            browser_api.expect(commands.first).to_be_in_viewport(ratio=1)
+            summary.press('Tab')
+            preview_select = row.get_by_role('button', name='Select preview command')
+            browser_api.expect(preview_select).to_be_focused()
+            assert preview_select.evaluate('button => getComputedStyle(button).outlineWidth') == '3px'
+            preview_select.press('Enter')
+            browser_api.expect(commands.first).to_be_focused()
+            assert page.evaluate('() => getSelection().toString()') == commands.first.text_content()
+            row.get_by_role('button', name='Select rollback command').press('Enter')
+            browser_api.expect(commands.last).to_be_focused()
+            assert page.evaluate('() => getSelection().toString()') == commands.last.text_content()
             with page.expect_download() as downloaded:
                 row.get_by_role('button', name='Download release').click()
             assert downloaded.value.suggested_filename == 'sample-skill-1.1.0.tar.gz'
@@ -324,6 +359,190 @@ def test_browser_publishes_package_and_proposal_with_review(tmp_path):
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
             browser.close()
 
+
+
+@pytest.mark.parametrize(('method', 'layout'), [
+    ('submit', 'standard'), ('propose', 'standard'),
+    ('submit', 'short-500'), ('submit', 'short-460'),
+    ('submit', 'visual-zoom'), ('submit', 'dynamic-height'),
+])
+def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = add_token(store.root, 'author')
+
+    def bundle(title):
+        return pkg.pack({'SKILL.md': (
+            f'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# {title}\n'.encode(), False,
+        )})
+
+    store.submit(bundle('Original'), '1.0.0', make_actor('author'), {})
+    store.review('sample-skill', '1.0.0', 'approve', make_actor('reviewer'))
+    proposals = method == 'propose'
+    label = 'Propose an improvement' if proposals else 'Submit release candidate'
+    metadata_label = 'Rationale' if proposals else 'Release version'
+    first = 'Earlier draft for review' if proposals else '2.0.0'
+    second = 'New draft for review' if proposals else '3.0.0'
+
+    def submitted():
+        if proposals:
+            return {entry['rationale'] for entry in store.list_proposals(skill='sample-skill')}
+        return {entry['version'] for entry in store.skill_info('sample-skill')['versions']} - {'1.0.0'}
+
+    with browser_server(store.root) as url:
+        with browser_api.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+            width = 390 if layout in {'short-460', 'dynamic-height'} else 320
+            height = {'short-500': 500, 'short-460': 460}.get(layout, 675)
+            page = browser.new_page(viewport={'width': width, 'height': height}, has_touch=layout == 'visual-zoom')
+            page.set_default_timeout(5000)
+            page.goto(url)
+            page.get_by_label('Skillstore access token').fill(token)
+            page.get_by_role('button', name='Connect', exact=True).press('Enter')
+            if proposals:
+                page.get_by_role('button', name='View skill').press('Enter')
+            summary = page.locator('summary').filter(has_text=re.compile(f'^{label}$'))
+            summary.press('Enter')
+            form = summary.locator('..')
+            package_input = form.get_by_label('Skill package (.tar.gz)')
+            metadata = form.get_by_label(metadata_label)
+            editing = form.get_by_label('Rationale' if proposals else 'Changelog')
+            confirm = form.get_by_label('Confirm this registry change')
+            submit = form.get_by_role('button', name=label, exact=True)
+            status = page.locator('#detail-status' if proposals else '#status')
+
+            def upload(contents):
+                package_input.set_input_files({
+                    'name': 'same-name.tar.gz', 'mimeType': 'application/gzip', 'buffer': contents,
+                })
+
+            held = []
+
+            def defer_upload(route):
+                if route.request.post_data_json['method'] != method:
+                    route.continue_()
+                    return
+                held.append((route, route.fetch()))
+                page.evaluate('(count) => { window.fixtureUploadCount = count; }', len(held))
+
+            page.route('**/v1/rpc', defer_upload)
+            metadata.fill(first)
+            upload(b'invalid skill archive')
+            confirm.check()
+            submit.press('Enter')
+            page.wait_for_function('() => window.fixtureUploadCount === 1')
+            route, response = held[0]
+            assert response.status == 422
+            assert response.json()['error'] == 'validation_failed'
+            editing.fill(second)
+            editing.press('End')
+            editing.press('ArrowLeft')
+            caret = editing.evaluate('field => field.selectionStart')
+            if layout == 'visual-zoom':
+                session = page.context.new_cdp_session(page)
+                session.send('Emulation.setPageScaleFactor', {'pageScaleFactor': 1.65})
+                page.wait_for_function('() => visualViewport.scale > 1.6')
+            elif layout == 'dynamic-height':
+                page.set_viewport_size({'width': width, 'height': 460})
+            route.fulfill(response=response)
+            browser_api.expect(submit).to_be_enabled()
+            browser_api.expect(editing).to_be_focused()
+            browser_api.expect(editing).to_have_value(second)
+            assert editing.evaluate('field => [field.selectionStart, field.selectionEnd]') == [caret, caret]
+            browser_api.expect(package_input).to_have_attribute('aria-invalid', 'true')
+            feedback = form.get_by_role('alert')
+            browser_api.expect(feedback).to_be_visible()
+            assert feedback.evaluate('''alert => {
+                const field = document.querySelector(`[aria-describedby="${alert.id}"]`);
+                const focused = document.activeElement;
+                const dialog = alert.closest('dialog')?.getBoundingClientRect();
+                const clipTop = dialog?.top ?? document.querySelector('.topbar').getBoundingClientRect().bottom;
+                const viewport = window.visualViewport;
+                const top = Math.max(clipTop, viewport.offsetTop);
+                const bottom = Math.min(dialog?.bottom ?? innerHeight, viewport.offsetTop + viewport.height);
+                const feedbackBounds = alert.getBoundingClientRect();
+                return feedbackBounds.left >= viewport.offsetLeft &&
+                    feedbackBounds.right <= viewport.offsetLeft + viewport.width &&
+                    [alert, field, focused].every(element => {
+                        const bounds = element.getBoundingClientRect();
+                        return bounds.top >= top && bounds.bottom <= bottom;
+                    }) && getComputedStyle(focused).outlineWidth === '3px';
+            }''')
+            assert submitted() == set()
+            if layout != 'standard':
+                browser.close()
+                return
+
+            metadata.fill(first)
+            confirm.check()
+            submit.press('Enter')
+            page.wait_for_function('() => window.fixtureUploadCount === 2')
+            route, response = held[1]
+            assert response.status == 422
+            upload(bundle('Earlier valid draft'))
+            metadata.focus()
+            route.fulfill(response=response)
+            browser_api.expect(submit).to_be_enabled()
+            browser_api.expect(metadata).to_be_focused()
+            assert package_input.get_attribute('aria-invalid') is None
+            assert not form.get_by_role('alert').is_visible()
+            assert submitted() == set()
+
+            confirm.check()
+            submit.press('Enter')
+            page.wait_for_function('() => window.fixtureUploadCount === 3')
+            route, response = held[2]
+            assert response.ok
+            assert submitted() == {first}
+            upload(bundle('Later valid draft'))
+            metadata.fill(second)
+            metadata.focus()
+            route.fulfill(response=response)
+            browser_api.expect(submit).to_be_enabled()
+            browser_api.expect(metadata).to_have_value(second)
+            browser_api.expect(metadata).to_be_focused()
+            browser_api.expect(package_input).to_have_value(re.compile('same-name.tar.gz$'))
+            browser_api.expect(status).to_contain_text('Earlier draft:')
+            browser_api.expect(confirm).not_to_be_checked()
+            assert submitted() == {first}
+
+            page.unroute('**/v1/rpc')
+            confirm.check()
+            submit.press('Enter')
+            browser_api.expect(page.locator('#status')).to_contain_text('submitted for review')
+            assert submitted() == {first, second}
+
+            if proposals:
+                page.get_by_role('button', name='View skill').press('Enter')
+            summary.press('Enter')
+            unacknowledged = 'Committed without acknowledgment' if proposals else '4.0.0'
+            metadata.fill(unacknowledged)
+            upload(bundle('Unacknowledged draft'))
+
+            def drop_response(route):
+                if route.request.post_data_json['method'] != method:
+                    route.continue_()
+                    return
+                response = route.fetch()
+                assert response.ok
+                held.append(response.json()['result'])
+                route.abort('connectionreset')
+
+            page.route('**/v1/rpc', drop_response)
+            confirm.check()
+            submit.press('Enter')
+            check = form.get_by_role('button', name='Check submission status')
+            browser_api.expect(check).to_be_visible()
+            browser_api.expect(submit).to_be_disabled()
+            assert submitted() == {first, second, unacknowledged}
+            check.press('Enter')
+            browser_api.expect(status).to_contain_text('Earlier draft confirmed in the registry.')
+            identity = held[-1]['id'] if proposals else f'sample-skill {unacknowledged}'
+            browser_api.expect(status).to_contain_text(identity)
+            browser_api.expect(submit).to_be_disabled()
+            assert len(held) == 4
+            assert submitted() == {first, second, unacknowledged}
+            browser.close()
 
 
 def test_browser_restores_private_revision_as_new(tmp_path):
@@ -369,6 +588,9 @@ def test_browser_restores_private_revision_as_new(tmp_path):
             restore_label = 'Restore revision 1 as new saved revision'
             details = page.locator('details').filter(has=page.get_by_text(restore_label, exact=True))
             details.locator('summary').click()
+            browser_api.expect(details.get_by_text(
+                'This appends the archived contents of revision 1 if revision 2 is still current.'
+            )).to_be_visible()
             details.get_by_role('button', name=restore_label, exact=True).click()
             assert [item['revision'] for item in agent.tracked_history(name='sample-skill')] == [2, 1]
             details.get_by_role('checkbox', name='Confirm this registry change').check()
@@ -378,6 +600,14 @@ def test_browser_restores_private_revision_as_new(tmp_path):
             assert [item['revision'] for item in history] == [3, 2, 1]
             assert history[0]['saved_by'] == 'operator'
             assert agent.tracked_package('sample-skill', 3) == agent.tracked_package('sample-skill', 1)
+            guidance = page.locator('.restore-guidance')
+            request = json.loads(guidance.get_by_label('Resume request fields').input_value())
+            assert request == {'resume': {'name': 'sample-skill', 'previous_revision': 2,
+                                          'source_revision': 1, 'revision': 3,
+                                          'digest': history[0]['digest']}}
+            with page.expect_download() as restored_download:
+                guidance.get_by_role('button', name='Download restored revision').click()
+            assert restored_download.value.path().read_bytes() == agent.tracked_package('sample-skill', 3)
 
             # Submit revision 1, then make a new private edit before reviewing.
             disconnect.click()
@@ -392,7 +622,8 @@ def test_browser_restores_private_revision_as_new(tmp_path):
             submission.get_by_label('Global version').fill('2.0.0')
             submission.get_by_label('Confirm this registry change').check()
             submission.get_by_role('button', name='Submit for global review').click()
-            browser_api.expect(page.locator('#status')).to_have_text('sample-skill 2.0.0: pending.')
+            browser_api.expect(submission.get_by_role('status')).to_have_text(
+                'Revision 1, version 2.0.0: pending independent review.')
             agent.tracked_save(bundle('New private draft'), 3)
 
             disconnect.click()

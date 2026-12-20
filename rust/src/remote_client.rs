@@ -1,20 +1,22 @@
 //! Native Skillstore registry JSON RPC client; never forward a bearer to redirects.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::{
-    blocking::{Client, Response},
+    blocking::{Client, ClientBuilder, Response},
     header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE},
     redirect::Policy,
-    Url,
+    Certificate, Url,
 };
 use serde_json::{json, Map, Value};
 use std::{
-    fmt,
+    env, fmt, fs,
     io::Read,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path,
     time::Duration,
 };
 
 const MAX_RPC_BYTES: usize = 40 * 1024 * 1024;
+const MAX_CA_BUNDLE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Structured error codes and details match the Python store error envelope.
@@ -23,6 +25,8 @@ pub struct RemoteError {
     pub code: String,
     pub message: String,
     pub details: Map<String, Value>,
+    pub(crate) http_status: Option<u16>,
+    pub(crate) uncertain_delivery: bool,
 }
 
 impl RemoteError {
@@ -31,6 +35,8 @@ impl RemoteError {
             code: "error".into(),
             message: message.into(),
             details: Map::new(),
+            http_status: None,
+            uncertain_delivery: false,
         }
     }
 
@@ -66,6 +72,23 @@ impl RemoteClient {
         url: &str,
         token: Option<&str>,
         timeout: Duration,
+    ) -> Result<Self, RemoteError> {
+        Self::build(url, token, timeout, false)
+    }
+
+    pub(crate) fn without_retries(
+        url: &str,
+        token: &str,
+        timeout: Duration,
+    ) -> Result<Self, RemoteError> {
+        Self::build(url, Some(token), timeout, true)
+    }
+
+    fn build(
+        url: &str,
+        token: Option<&str>,
+        timeout: Duration,
+        no_retry: bool,
     ) -> Result<Self, RemoteError> {
         let location = url.trim_end_matches('/');
         let (_, rest) = location
@@ -121,6 +144,14 @@ impl RemoteClient {
             .redirect(Policy::none())
             .connect_timeout(timeout)
             .timeout(timeout);
+        if no_retry {
+            client = client.retry(reqwest::retry::never());
+        }
+        if url.scheme() == "https" {
+            if let Some(path) = env::var_os("SSL_CERT_FILE").filter(|path| !path.is_empty()) {
+                client = registry_ca_bundle(client, Path::new(&path))?;
+            }
+        }
         if authenticated_http && localhost {
             let port = url.port_or_known_default().unwrap_or(80);
             client = client.resolve_to_addrs(
@@ -160,6 +191,25 @@ impl RemoteClient {
 
     /// JSON object parameters only; null values and local actor hints are never sent.
     pub fn call(&self, method: &str, params: Value) -> Result<Value, RemoteError> {
+        self.call_with_response_limit(method, params, MAX_RPC_BYTES)
+    }
+
+    pub(crate) fn call_with_response_limit(
+        &self,
+        method: &str,
+        params: Value,
+        response_limit: usize,
+    ) -> Result<Value, RemoteError> {
+        self.call_bounded(method, params, response_limit, None)
+    }
+
+    pub(crate) fn call_bounded(
+        &self,
+        method: &str,
+        params: Value,
+        response_limit: usize,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Value, RemoteError> {
         let Value::Object(mut params) = params else {
             return Err(RemoteError::failure(
                 "registry RPC parameters must be an object",
@@ -179,8 +229,15 @@ impl RemoteClient {
         if let Some(header) = &self.authorization {
             request = request.header(AUTHORIZATION, header.clone());
         }
+        if let Some(deadline) = deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(RemoteError::failure("registry deadline expired"));
+            }
+            request = request.timeout(remaining);
+        }
         let response = request.send().map_err(transport_error)?;
-        self.decode(response)
+        self.decode(response, response_limit, deadline.is_some())
     }
 
     pub fn package(&self, name: &str, version: &str) -> Result<Vec<u8>, RemoteError> {
@@ -194,29 +251,36 @@ impl RemoteClient {
             .map_err(|_| RemoteError::failure("registry returned invalid base64 package data"))
     }
 
-    fn decode(&self, response: Response) -> Result<Value, RemoteError> {
+    fn decode(&self, response: Response, limit: usize, strict: bool) -> Result<Value, RemoteError> {
         let status = response.status();
         if response
             .content_length()
-            .is_some_and(|len| len > MAX_RPC_BYTES as u64)
+            .is_some_and(|len| len > limit as u64)
         {
             return Err(RemoteError::failure("registry response exceeds size limit"));
         }
         let mut body = Vec::new();
         response
-            .take(MAX_RPC_BYTES as u64 + 1)
+            .take(limit as u64 + 1)
             .read_to_end(&mut body)
             .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::TimedOut {
+                let mut failure = if error.kind() == std::io::ErrorKind::TimedOut {
                     RemoteError::failure("registry request timed out")
                 } else {
                     RemoteError::failure("could not read registry response")
-                }
+                };
+                failure.uncertain_delivery = true;
+                failure
             })?;
-        if body.len() > MAX_RPC_BYTES {
+        if body.len() > limit {
             return Err(RemoteError::failure("registry response exceeds size limit"));
         }
-        let mut payload = match serde_json::from_slice::<Value>(&body) {
+        let decoded = if strict {
+            serde_json::from_slice::<StrictValue>(&body).map(|value| value.0)
+        } else {
+            serde_json::from_slice::<Value>(&body)
+        };
+        let mut payload = match decoded {
             Ok(Value::Object(payload)) => payload,
             _ if !status.is_success() => {
                 return Err(RemoteError::failure(format!(
@@ -226,7 +290,11 @@ impl RemoteClient {
             }
             _ => return Err(RemoteError::failure("registry returned invalid JSON")),
         };
-        if payload.get("ok").and_then(Value::as_bool) == Some(true) {
+        let ok = payload.get("ok").and_then(Value::as_bool);
+        if ok == Some(true) {
+            if strict && status.as_u16() != 200 {
+                return Err(RemoteError::failure("invalid registry success status"));
+            }
             let result = payload
                 .remove("result")
                 .ok_or_else(|| RemoteError::failure("registry returned no result"))?;
@@ -269,6 +337,8 @@ impl RemoteClient {
             code,
             message,
             details: payload,
+            http_status: (ok == Some(false)).then(|| status.as_u16()),
+            uncertain_delivery: false,
         };
         if let Some(token) = self.token.as_deref() {
             error.message = error.message.replace(token, "[redacted]");
@@ -280,6 +350,92 @@ impl RemoteClient {
         }
         Err(error)
     }
+}
+
+/// Preserve JSON types while rejecting ambiguous duplicate keys in machine
+/// connector receipts. The ordinary interactive client retains its parser.
+struct StrictValue(Value);
+
+impl<'de> serde::Deserialize<'de> for StrictValue {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+
+        struct Strict;
+        impl<'de> Visitor<'de> for Strict {
+            type Value = Value;
+            fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                out.write_str("JSON with distinct object keys")
+            }
+            fn visit_bool<E: Error>(self, value: bool) -> Result<Value, E> {
+                Ok(value.into())
+            }
+            fn visit_i64<E: Error>(self, value: i64) -> Result<Value, E> {
+                Ok(value.into())
+            }
+            fn visit_u64<E: Error>(self, value: u64) -> Result<Value, E> {
+                Ok(value.into())
+            }
+            fn visit_f64<E: Error>(self, value: f64) -> Result<Value, E> {
+                serde_json::Number::from_f64(value)
+                    .map(Value::Number)
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+            fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
+                Ok(value.into())
+            }
+            fn visit_unit<E: Error>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(StrictValue(value)) = items.next_element()? {
+                    values.push(value);
+                }
+                Ok(Value::Array(values))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
+                let mut values = Map::new();
+                while let Some((name, StrictValue(value))) =
+                    items.next_entry::<String, StrictValue>()?
+                {
+                    if values.insert(name, value).is_some() {
+                        return Err(A::Error::custom("duplicate JSON field"));
+                    }
+                }
+                Ok(Value::Object(values))
+            }
+        }
+        decoder.deserialize_any(Strict).map(Self)
+    }
+}
+
+fn registry_ca_bundle(client: ClientBuilder, path: &Path) -> Result<ClientBuilder, RemoteError> {
+    let fail = || {
+        RemoteError::failure(
+            "SSL_CERT_FILE must identify a readable absolute PEM CA bundle for registry HTTPS",
+        )
+    };
+    if !path.is_absolute() || !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(fail());
+    }
+    let mut pem = Vec::new();
+    fs::File::open(path)
+        .map_err(|_| fail())?
+        .take(MAX_CA_BUNDLE_BYTES + 1)
+        .read_to_end(&mut pem)
+        .map_err(|_| fail())?;
+    if pem.len() as u64 > MAX_CA_BUNDLE_BYTES {
+        return Err(fail());
+    }
+    let certificates = Certificate::from_pem_bundle(&pem).map_err(|_| fail())?;
+    if certificates.is_empty() {
+        return Err(fail());
+    }
+    // An explicitly selected bundle supplies the trust roots for this client.
+    let client = client.tls_built_in_root_certs(false);
+    Ok(certificates
+        .into_iter()
+        .fold(client, ClientBuilder::add_root_certificate))
 }
 
 /// Encode an immutable package for submit/propose RPC arguments.
@@ -300,12 +456,14 @@ fn host_before_normalization(authority: &str) -> &str {
 }
 
 fn transport_error(error: reqwest::Error) -> RemoteError {
-    if error.is_timeout() {
+    let mut failure = if error.is_timeout() {
         RemoteError::failure("registry request timed out")
     } else {
         // reqwest error Display may include a URL. Never emit it or request headers.
         RemoteError::failure("cannot reach registry")
-    }
+    };
+    failure.uncertain_delivery = true;
+    failure
 }
 
 fn contains_token(value: &Value, token: &str) -> bool {

@@ -15,6 +15,9 @@ Local: init, validate, search, inspect, submit, review, withdraw, audit, verify,
 Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
 Registry access: serve, token, revoke, mcp, tracked.
 Operations: service, migrate-state, submit-git, git-status, backup-hermes, restore-hermes, tracking.
+Hermes backup: backup-hermes --profile-root PATH (--output FILE | --if-changed-to DIRECTORY).
+Initial private Hermes backup: tracked bootstrap-hermes (reads a scoped connector request from stdin).
+Profile change submission: auto-sync (reads a scoped reconciler request from stdin).
 The Rust candidate does not replace the released Python CLI.";
 
 #[derive(Debug)]
@@ -1074,12 +1077,22 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
         }
         "backup-hermes" | "restore-hermes" => {
             let value = if cmd == "backup-hermes" {
-                let opts = Options::parse(args, &["profile-root", "output"], &[])?;
+                let opts = Options::parse(args, &["profile-root", "output", "if-changed-to"], &[])?;
                 opts.arity(0, 0)?;
-                skillstore_port::hermes_fs::backup_hermes(
-                    opts.require("profile-root")?,
-                    opts.require("output")?,
-                )
+                let profile = opts.require("profile-root")?;
+                match (opts.get("output"), opts.get("if-changed-to")) {
+                    (Some(output), None) => {
+                        skillstore_port::hermes_fs::backup_hermes(profile, output)
+                    }
+                    (None, Some(directory)) => {
+                        skillstore_port::hermes_fs::backup_hermes_if_changed(profile, directory)
+                    }
+                    _ => {
+                        return Err(Failure::syntax(
+                            "pass exactly one of --output or --if-changed-to",
+                        ))
+                    }
+                }
             } else {
                 let opts = Options::parse(args, &["sha256", "output"], &[])?;
                 opts.arity(1, 1)?;
@@ -1303,6 +1316,52 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if args
+        .get(..2)
+        .is_some_and(|pair| pair == ["tracked", "bootstrap-hermes"])
+        || (args.first().is_some_and(|arg| arg.starts_with("--"))
+            && parse_global(&args).is_ok_and(|(_, command, rest)| {
+                command == "tracked" && rest.first().is_some_and(|arg| arg == "bootstrap-hermes")
+            }))
+    {
+        use skillstore_port::bootstrap_hermes::{self, Failure};
+        let result = if args.as_slice() == ["tracked", "bootstrap-hermes"] {
+            bootstrap_hermes::run()
+        } else {
+            Err(Failure::InvalidRequest)
+        };
+        return match result {
+            Ok(receipt) => {
+                println!("{receipt}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                println!("{}", json!({"schema": 1, "status": error.code()}));
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if args.first().is_some_and(|arg| arg == "auto-sync")
+        && args.as_slice() != ["auto-sync", "--help"]
+    {
+        let result = if args.len() == 1 {
+            skillstore_port::auto_sync::run(std::io::stdin().lock())
+        } else {
+            Err("invalid-config")
+        };
+        return match result {
+            Ok(receipt) => {
+                println!("{receipt}");
+                ExitCode::SUCCESS
+            }
+            Err(status) => {
+                eprintln!("{status}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args
         .iter()
         .take_while(|a| a.as_str() != "--")

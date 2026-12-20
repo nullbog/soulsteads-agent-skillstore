@@ -1,0 +1,4 @@
+name: skillstore-sync
+version: 0.1.0
+description: Save enrolled skill changes to a private Skillstore library with optional pending review.
+author: Soulsteads

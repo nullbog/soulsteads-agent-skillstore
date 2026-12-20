@@ -5,6 +5,7 @@ import asyncio
 import base64
 from contextlib import contextmanager
 from datetime import timedelta
+import gzip
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,15 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from skillstore import package, mcp_skills
 from skillstore.store import LocalStore, make_actor
+
+
+MEDIA_FIXTURES = {
+    "references/captions.vtt": ("text/vtt", b"WEBVTT\n\nFixture captions\n", "text"),
+    "references/captions.srt": ("text/plain", b"1\n00:00:00,000 --> 00:00:01,000\nFixture\n", "text"),
+    "references/captions.vtt.gz": ("text/vtt", gzip.compress(b"WEBVTT\n", mtime=0), "blob"),
+    "assets/photo.HEIC": ("image/heic", b"\x00\xffsynthetic-image", "blob"),
+    "assets/audio.aac": ("audio/aac", b"\xff\xf1synthetic-audio", "blob"),
+}
 
 
 @contextmanager
@@ -126,6 +136,13 @@ async def http(url, token, store, reviewed):
         expected = mcp_skills.call(store, "resources/list", {})["resources"]
         observed = (await modern("resources/list"))["resources"]
         assert observed == expected, (observed, expected)
+        for path, (mime, content, representation) in MEDIA_FIXTURES.items():
+            resource = next(item for item in observed if item["name"] == path)
+            result = (await modern("resources/read", uri=resource["uri"]))["contents"][0]
+            assert result == mcp_skills.call(store, "resources/read", {"uri": resource["uri"]})["contents"][0]
+            assert resource["mimeType"] == result["mimeType"] == mime
+            actual = result["text"].encode() if representation == "text" else base64.b64decode(result["blob"])
+            assert actual == content
         for path, mime, content in (
             ("assets/.json", "application/octet-stream", b'{"fixture":true}'),
             ("assets/app.webmanifest", "application/manifest+json", b'{"name":"Fixture"}'),
@@ -204,6 +221,7 @@ def main():
                  "assets/.json": (b'{"fixture":true}', False),
                  "assets/app.webmanifest": (b'{"name":"Fixture"}', False),
                  "assets/example.wasm": (b"\x00asm\x01\x00\x00\x00", False)}
+        skill.update({path: (content, False) for path, (_, content, _) in MEDIA_FIXTURES.items()})
         store.submit(package.pack(skill), "1.0.0", make_actor("author"))
         expected = store.review("mcp-fixture", "1.0.0", "approve", make_actor("reviewer"))
         root, reviewed, token = seed_native(native, base, skill)

@@ -90,6 +90,15 @@ pub fn verify_digest(files: &Tree, expected: &str, what: &str) -> Result<(), Pac
     Ok(())
 }
 
+pub(crate) fn canonical_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    })
+}
+
 /// Encode sorted, zero-metadata regular files. Compression implementation and
 /// TAR extension encoding need not be byte-identical to Python's pack().
 pub fn pack(files: &Tree) -> Result<Vec<u8>, PackageError> {

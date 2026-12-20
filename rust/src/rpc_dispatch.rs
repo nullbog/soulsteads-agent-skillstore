@@ -40,6 +40,15 @@ impl From<RegistryError> for RpcError {
                 Self::new(409, "conflict", err.to_string())
             }
             RegistryError::NoReviewedRelease => Self::new(409, "not_reviewed", err.to_string()),
+            RegistryError::InstructionsNotReviewed => {
+                Self::new(409, "not_reviewed", err.to_string())
+            }
+            RegistryError::InstructionsDigestMismatch => {
+                Self::new(409, "conflict", err.to_string())
+            }
+            RegistryError::InstructionsIntegrity => {
+                Self::new(500, "integrity_error", err.to_string())
+            }
             RegistryError::Package(_) => Self::new(500, "integrity_error", err.to_string()),
             _ => Self::internal(),
         }
@@ -56,6 +65,13 @@ fn optional<'a>(params: &'a Params, key: &'static str) -> Result<Option<&'a str>
 }
 fn string<'a>(params: &'a Params, key: &'static str) -> Result<&'a str> {
     optional(params, key)?.ok_or_else(|| RpcError::usage(format!("missing parameter: {key}")))
+}
+fn instructions_digest(params: &Params) -> Result<&str> {
+    params
+        .get("digest")
+        .and_then(Value::as_str)
+        .filter(|value| crate::package::canonical_digest(value))
+        .ok_or_else(|| RpcError::usage("invalid instructions digest"))
 }
 fn known(method: &str, params: &Params, allowed: &[&str]) -> Result<()> {
     let mut unknown = params
@@ -111,6 +127,17 @@ pub fn read(
             known(method, params, &["name", "version"])?;
             let package = store.package(string(params, "name")?, string(params, "version")?)?;
             Ok(json!({"package_b64": STANDARD.encode(package)}))
+        }
+        "skill_instructions" => {
+            known(method, params, &["name", "version", "digest"])?;
+            let digest = instructions_digest(params)?;
+            let version = params
+                .get("version")
+                .and_then(Value::as_str)
+                .ok_or_else(|| RpcError::usage("an exact release version is required"))?;
+            let name = string(params, "name")?;
+            let text = store.instructions(name, version, digest)?;
+            Ok(json!({"name": name, "version": version, "digest": digest, "text": text}))
         }
         "diff" => {
             known(method, params, &["name", "from_version", "to_version"])?;
@@ -473,8 +500,17 @@ fn tracked(
         }
         "tracked_submit" => {
             use crate::tracked_write::{self, SubmitRequest};
-            known(method, params, &["owner", "name", "revision", "version"])?;
+            known(
+                method,
+                params,
+                &["owner", "name", "revision", "version", "guard_version"],
+            )?;
             let owner = owner()?;
+            let guard_version = match params.get("guard_version") {
+                None => false,
+                Some(Value::Bool(value)) => *value,
+                _ => return Err(RpcError::usage("guard_version must be a boolean")),
+            };
             Ok(json!(tracked_write::submit(
                 root,
                 SubmitRequest {
@@ -484,6 +520,7 @@ fn tracked(
                     name: string(params, "name")?,
                     revision: revision("revision")?,
                     version: string(params, "version")?,
+                    guard_version,
                     now: &crate::submission::timestamp(),
                 }
             )?))
@@ -556,6 +593,40 @@ fn tracked(
                 TrackedLibrary::open(root)?.reviews(optional(params, "after_id")?)?
             ))
         }
+        "tracked_review_instructions" => {
+            if !can_review()? {
+                return Err(RpcError::forbidden(
+                    "a designated human reviewer is required",
+                ));
+            }
+            known(method, params, &["id", "digest"])?;
+            let digest = instructions_digest(params)?;
+            let id = string(params, "id")?;
+            let library = TrackedLibrary::open(root)?;
+            let submission = library.submission(id)?;
+            if submission.digest != digest {
+                return Err(RpcError::new(
+                    409,
+                    "conflict",
+                    "the selected submission digest differs",
+                ));
+            }
+            let files = library.submitted_tree(&submission)?;
+            let text = files
+                .get("SKILL.md")
+                .and_then(|file| std::str::from_utf8(&file.content).ok())
+                .ok_or_else(|| {
+                    RpcError::new(
+                        500,
+                        "integrity_error",
+                        "submitted instructions failed verification",
+                    )
+                })?;
+            Ok(
+                json!({"id": id, "name": submission.name, "version": submission.version,
+                        "revision": submission.revision, "digest": digest, "text": text}),
+            )
+        }
         "tracked_review_package" | "tracked_review_context" => {
             known(method, params, &["id"])?;
             if !can_review()? {
@@ -616,6 +687,11 @@ impl From<crate::tracked_write::TrackedWriteError> for RpcError {
             E::Conflict { current_revision } => {
                 let mut result = Self::new(409, "conflict", message);
                 result.body["current_revision"] = json!(current_revision);
+                result
+            }
+            E::ReviewVersionConflict => {
+                let mut result = Self::new(409, "conflict", message);
+                result.body["reason"] = json!("review-version-conflict");
                 result
             }
             E::Validation(report) => {

@@ -52,7 +52,7 @@ libc=$(sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\) .*/\1/p' <<<"$versions" | sort -
 
 destination="$work/stage/usr/lib/$package"
 mkdir -p "$destination" "$work/stage/usr/share/doc/$package"
-cp -a -- "$payload/bin" "$payload/plugins" "$destination/"
+cp -a -- "$payload/bin" "$payload/plugins" "$payload/integrations" "$destination/"
 for notice in LICENSE NOTICE README.txt CANDIDATE.txt; do
     install -m0644 "$payload/$notice" "$work/stage/usr/share/doc/$package/$notice"
 done

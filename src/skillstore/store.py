@@ -925,6 +925,29 @@ class LocalStore:
         """The package archive, verified against the recorded digest first."""
         return pkg.pack(self._tree(name, version))
 
+    def skill_instructions(self, name: str, version: str, digest: str) -> dict:
+        if not isinstance(digest, str) or not pkg.DIGEST_RE.fullmatch(digest):
+            raise UsageError("invalid instructions digest")
+        if not isinstance(version, str):
+            raise UsageError("an exact release version is required")
+        release = self.release(name, version)
+        if release["status"] != "reviewed":
+            raise NotReviewed("instructions are available for reviewed catalog releases")
+        if release["digest"] != digest:
+            raise Conflict("the selected release digest differs")
+        try:
+            files = pkg.read_tree(self._version_dir(name, version) / "package")
+            pkg.verify_digest(files, digest, "selected reviewed release")
+            pkg.require_valid(files, expected_name=name)
+        except (OSError, ValidationFailed, IntegrityError):
+            raise IntegrityError("the selected release package failed verification") from None
+        current = self.release(name, version)
+        if current["status"] != "reviewed":
+            raise NotReviewed("instructions are available for reviewed catalog releases")
+        if current["digest"] != digest:
+            raise Conflict("the selected release digest differs")
+        return {"name": name, "version": version, "digest": digest, "text": files["SKILL.md"][0].decode("utf-8")}
+
     def diff(self, name: str, from_version: str, to_version: str) -> dict:
         old, new = self._tree(name, from_version), self._tree(name, to_version)
         result = pkg.diff_trees(old, new, f"{name}@{from_version}", f"{name}@{to_version}")

@@ -24,7 +24,7 @@ pub struct Member {
     pub directory: bool,
     pub offset: u64,
     pub size: u64,
-    pub executable: bool,
+    pub mode: u32,
 }
 #[derive(Debug)]
 pub struct Inventory {
@@ -193,7 +193,7 @@ pub fn inspect(
                 directory,
                 offset,
                 size: bytes,
-                executable: !directory && entry.header().mode()? & 0o111 != 0,
+                mode: entry.header().mode()? & 0o777,
             });
         }
     }
@@ -233,25 +233,28 @@ impl<W: Write> Encoder<W> {
         }
     }
     pub fn add_directory(&mut self, name: &str) -> io::Result<()> {
-        self.add(name, true, false, 0, io::empty())
+        self.add_directory_with_mode(name, 0o700)
+    }
+    pub(crate) fn add_directory_with_mode(&mut self, name: &str, mode: u32) -> io::Result<()> {
+        self.add(name, true, mode, 0, io::empty())
     }
     pub fn add_file(&mut self, name: &str, bytes: u64, data: impl Read) -> io::Result<()> {
-        self.add_file_with_mode(name, bytes, false, data)
+        self.add_file_with_mode(name, bytes, 0o600, data)
     }
-    pub fn add_file_with_mode(
+    pub(crate) fn add_file_with_mode(
         &mut self,
         name: &str,
         bytes: u64,
-        executable: bool,
+        mode: u32,
         data: impl Read,
     ) -> io::Result<()> {
-        self.add(name, false, executable, bytes, data)
+        self.add(name, false, mode, bytes, data)
     }
     fn add(
         &mut self,
         name: &str,
         directory: bool,
-        executable: bool,
+        mode: u32,
         bytes: u64,
         data: impl Read,
     ) -> io::Result<()> {
@@ -263,11 +266,7 @@ impl<W: Write> Encoder<W> {
         } else {
             EntryType::Regular
         });
-        header.set_mode(if directory || executable {
-            0o700
-        } else {
-            0o600
-        });
+        header.set_mode(mode);
         header.set_size(bytes);
         // Fail short reads rather than completing an archive whose header lies about size.
         let mut data = data.take(bytes);

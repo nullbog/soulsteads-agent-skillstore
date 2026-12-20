@@ -339,6 +339,19 @@ pub(crate) fn bundle(
     revision: i64,
     ticket_digest: Option<&str>,
 ) -> Result<Vec<u8>, TrackedReadError> {
+    verify_bundle(db, owner, name, revision, ticket_digest, |archive, _| {
+        archive.to_vec()
+    })
+}
+
+fn verify_bundle<T>(
+    db: &Connection,
+    owner: &str,
+    name: &str,
+    revision: i64,
+    ticket_digest: Option<&str>,
+    verified: impl FnOnce(&[u8], package::Tree) -> T,
+) -> Result<T, TrackedReadError> {
     let mut query =
         db.prepare(r#"SELECT "digest", "bundle" FROM "revisions" WHERE "owner"=?1 AND "name"=?2 AND "revision"=?3"#)?;
     let mut rows = query.query(params![owner, name, revision])?;
@@ -371,7 +384,7 @@ pub(crate) fn bundle(
             "submitted revision digest changed".into(),
         ));
     }
-    Ok(data.to_vec())
+    Ok(verified(data, tree))
 }
 
 impl TrackedLibrary {
@@ -543,6 +556,20 @@ impl TrackedLibrary {
             Some(&row.digest),
         )?;
         Ok((row.digest, data))
+    }
+
+    pub(crate) fn submitted_tree(
+        &self,
+        ticket: &Submission,
+    ) -> Result<package::Tree, TrackedReadError> {
+        verify_bundle(
+            self.db.as_ref().expect("submission requires a database"),
+            &ticket.owner,
+            &ticket.name,
+            ticket.revision,
+            Some(&ticket.digest),
+            |_, tree| tree,
+        )
     }
 }
 

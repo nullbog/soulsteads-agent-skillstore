@@ -53,6 +53,7 @@ pub struct SubmitRequest<'a> {
     pub name: &'a str,
     pub revision: i64,
     pub version: &'a str,
+    pub guard_version: bool,
     pub now: &'a str,
 }
 
@@ -61,6 +62,7 @@ pub enum TrackedWriteError {
     Usage(&'static str),
     Version(VersionError),
     Conflict { current_revision: i64 },
+    ReviewVersionConflict,
     UnsafeStorage,
     NeedsRecovery,
     Validation(Report),
@@ -77,6 +79,9 @@ impl fmt::Display for TrackedWriteError {
             Self::Usage(msg) => f.write_str(msg),
             Self::Version(error) => write!(f, "{error}"),
             Self::Conflict { .. } => f.write_str("skill has changed; reload the latest revision"),
+            Self::ReviewVersionConflict => {
+                f.write_str("this owner already submitted that version for another revision")
+            }
             Self::UnsafeStorage => f.write_str("unsafe private agent-library storage"),
             Self::NeedsRecovery => {
                 f.write_str("private agent-library requires a clean rollback-journal snapshot")
@@ -376,6 +381,17 @@ pub fn submit(
         params![owner, name, revision],
         |row| row.get(0),
     )?;
+    if req.guard_version {
+        let bound_elsewhere: bool = tx.query_row(
+            r#"SELECT EXISTS(SELECT 1 FROM "submissions"
+               WHERE "owner"=?1 AND "name"=?2 AND "version"=?3 AND "revision"<>?4)"#,
+            params![owner, name, req.version, revision],
+            |row| row.get(0),
+        )?;
+        if bound_elsewhere {
+            return Err(TrackedWriteError::ReviewVersionConflict);
+        }
+    }
     let id = new_ticket()?;
     tx.execute(
         r#"INSERT INTO "submissions" ("id","owner","name","revision","version","digest","submitted_by",
@@ -455,6 +471,7 @@ mod tests {
             name: "sample",
             revision: 1,
             version,
+            guard_version: false,
             now: "2026-02-04T00:00:00Z",
         };
         let submitted = submit(root.path(), request("worker:One", "1.0.0")).unwrap();

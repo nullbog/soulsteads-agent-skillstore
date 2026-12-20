@@ -20,7 +20,7 @@ class DebianVersionTests(unittest.TestCase):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixture = work / 'source'
         fixture.mkdir()
-        for folder in ('src', 'skills', 'plugins'):
+        for folder in ('src', 'skills', 'plugins', 'integrations'):
             shutil.copytree(ROOT / folder, fixture / folder,
                             ignore=shutil.ignore_patterns('__pycache__'))
         for name in ('LICENSE', 'NOTICE', 'README.md'):

@@ -1,4 +1,6 @@
 import argparse
+import errno
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -182,6 +184,47 @@ def test_concurrent_writers_reuse_one_verified_archive(setup_plugin):
     archive, = list(dest.iterdir())
     assert {r['archive'] for r in results} == {str(archive)}
     assert len({r['sha256'] for r in results}) == 1
+
+
+@pytest.mark.parametrize(('failure_call', 'code'), [(1, errno.ENOSPC), (2, errno.EDQUOT)])
+def test_automatic_backup_publishes_when_comparison_scratch_fills(setup_plugin, monkeypatch,
+                                                                 failure_call, code):
+    from skillstore import backup
+    from skillstore.restore import restore_hermes
+
+    _, profile, skill, dest, _ = setup_plugin
+    original = backup.backup_hermes_if_changed(str(profile), str(dest))
+    archive = Path(original['archive'])
+    encoded = gzip.compress(gzip.decompress(archive.read_bytes()), mtime=1)
+    digest = hashlib.sha256(encoded).hexdigest()
+    alternate = archive.with_name(f'hermes-auto-{digest}.tar.gz')
+    archive.rename(alternate)
+    alternate.write_bytes(encoded)
+    resource = skill / 'asset.bin'
+    resource.write_bytes(b'edited')
+
+    inspect = backup._backup_inventory
+    calls = 0
+
+    def fill_scratch(raw, scratch):
+        nonlocal calls
+        calls += 1
+        if calls == failure_call:
+            scratch.write(b'partial expansion')
+            raise OSError(code, os.strerror(code))
+        return inspect(raw, scratch)
+
+    monkeypatch.setattr(backup, '_backup_inventory', fill_scratch)
+    saved = backup.backup_hermes_if_changed(str(profile), str(dest))
+    assert calls == failure_call
+    assert saved['created']
+    assert alternate.read_bytes() == encoded
+    assert set(dest.iterdir()) == {alternate, Path(saved['archive'])}
+    assert backup.backup_hermes_if_changed(str(profile), str(dest)) == dict(saved, created=False)
+    assert calls == failure_call
+    restored = profile.parent / 'restored'
+    restore_hermes(saved['archive'], saved['sha256'], str(restored))
+    assert (restored / 'skills/category/fixture/asset.bin').read_bytes() == b'edited'
 
 
 def test_corrupt_automatic_archive_is_not_reused_or_replaced_and_partials_are_bounded(setup_plugin):

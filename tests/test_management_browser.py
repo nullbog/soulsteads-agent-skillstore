@@ -681,3 +681,73 @@ def test_browser_review_controls_follow_registry_role(tmp_path):
             browser.close()
         assert store.release('sample-skill', '2.0.0')['status'] == 'pending'
         assert store.proposal(proposal['id'])['status'] == 'open'
+
+
+def test_browser_proposal_queue_empty_recovery_and_review_keep_filters(tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    proposals = {}
+    for name in ('alpha-skill', 'bravo-skill'):
+        archive = pkg.pack({'SKILL.md': (
+            f'---\nname: {name}\ndescription: Queue fixture.\n---\n# Baseline\n'.encode(), False
+        )})
+        update = pkg.pack({'SKILL.md': (
+            f'---\nname: {name}\ndescription: Queue fixture.\n---\n# Updated\n'.encode(), False
+        )})
+        store.submit(archive, '1.0.0', make_actor('author'), {})
+        store.review(name, '1.0.0', 'approve', make_actor('reviewer'))
+        proposals[name] = store.propose(update, name, make_actor('author'), 'Improve it')['id']
+    token = add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url:
+        with api.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+            page = browser.new_page(viewport={'width': 390, 'height': 700})
+            page.set_default_timeout(5000)
+            page.goto(url)
+            page.get_by_label('Skillstore access token').fill(token)
+            page.get_by_role('button', name='Connect', exact=True).click()
+            page.get_by_role('button', name='Proposals', exact=True).click()
+            query = page.get_by_label('Skill name')
+            open_only = page.get_by_label('Open only')
+            apply = page.get_by_role('button', name='Apply filters')
+            results = page.get_by_role('button', name='Review proposal')
+            api.expect(results).to_have_count(2)
+            query.fill('no-such-skill')
+            apply.click()
+            api.expect(page.get_by_role('heading', name='No matching proposals')).to_be_visible()
+            page.get_by_role('button', name='Clear filters').click()
+            api.expect(results).to_have_count(2)
+            api.expect(query).to_be_focused()
+            api.expect(query).to_have_value('')
+            api.expect(open_only).to_be_checked()
+
+            def reject_visible_proposal():
+                results.click()
+                page.locator('#detail summary', has_text='Reject proposal').click()
+                form = page.locator('#detail details[open]')
+                form.get_by_label('Confirm this registry change').check()
+                form.get_by_role('button', name='Reject proposal').click()
+                api.expect(page.locator('#status')).to_have_text('Registry updated.')
+
+            query.fill('alpha-skill')
+            open_only.uncheck()
+            apply.click()
+            api.expect(results).to_have_count(1)
+            reject_visible_proposal()
+            assert store.proposal(proposals['alpha-skill'])['status'] == 'rejected'
+            api.expect(query).to_have_value('alpha-skill')
+            api.expect(open_only).not_to_be_checked()
+            api.expect(page.get_by_role('heading', name='alpha-skill')).to_be_visible()
+            api.expect(page.get_by_role('heading', name='bravo-skill')).to_have_count(0)
+            api.expect(results).to_be_focused()
+
+            query.fill('')
+            open_only.check()
+            apply.click()
+            api.expect(results).to_have_count(1)
+            reject_visible_proposal()
+            assert store.proposal(proposals['bravo-skill'])['status'] == 'rejected'
+            api.expect(page.get_by_role('heading', name='No open proposals')).to_be_visible()
+            api.expect(page.get_by_role('button', name='Clear filters')).to_have_count(0)
+            api.expect(page.get_by_role('heading', name='Proposal queue')).to_be_focused()
+            browser.close()

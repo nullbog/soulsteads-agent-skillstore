@@ -73,7 +73,9 @@ $('connect').addEventListener('submit', async (e) => {
   }
   const focusInConnect = () => document.activeElement === document.body
     || $('connect-panel').contains(document.activeElement);
-  const active = { token, controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false } };
+  const active = { token, controller: new AbortController(),
+    catalogFilters: { query: '', include_unreviewed: false },
+    proposalFilters: { query: '', openOnly: true } };
   session = active;
   $('token').value = '';
   $('submit').disabled = true;
@@ -115,7 +117,7 @@ $('detail').addEventListener('close', () => {
 window.addEventListener('pagehide', reset);
 for (const tab of tabs) tab.addEventListener('click', () => navigate(tab.dataset.section));
 
-async function navigate(next) {
+async function navigate(next, {focusProposal} = {}) {
   section = next;
   const active = session, version = ++revision;
   const current = () => session === active && version === revision;
@@ -143,8 +145,8 @@ async function navigate(next) {
     const form = el('form', null, 'toolbar panel'), grid = el('div', null, 'grid');
     const query = field(form, catalog ? 'Name or description' : 'Skill name', 'search');
     const filter = field(form, catalog ? 'Include unreviewed' : 'Open only', 'checkbox');
-    if (catalog) query.value = active.catalogFilters.query;
-    filter.checked = !catalog || active.catalogFilters.include_unreviewed;
+    query.value = catalog ? active.catalogFilters.query : active.proposalFilters.query;
+    filter.checked = catalog ? active.catalogFilters.include_unreviewed : active.proposalFilters.openOnly;
     const submit = el('button', 'Apply filters');
     form.append(submit); view.append(form, grid);
     const load = async () => {
@@ -153,9 +155,11 @@ async function navigate(next) {
       status.textContent = 'Loading…'; grid.replaceChildren();
       try {
         const q = query.value.trim();
+        const openOnly = filter.checked;
         if (catalog) active.catalogFilters = { query: q, include_unreviewed: filter.checked };
+        else active.proposalFilters = { query: q, openOnly };
         const items = catalog ? await rpc(active, 'list_skills', active.catalogFilters) :
-          await rpc(active, 'list_proposals', { ...(q && { skill: q }), ...(filter.checked && { status: 'open' }) });
+          await rpc(active, 'list_proposals', { ...(q && { skill: q }), ...(openOnly && { status: 'open' }) });
         if (!current()) return;
         status.textContent = `${items.length} ${catalog ? 'skills' : 'proposals'} found.`;
         if (catalog && q && !items.length) {
@@ -169,12 +173,31 @@ async function navigate(next) {
             }, 'primary'));
           grid.append(empty);
         }
+        if (!catalog && !items.length) {
+          const empty = el('div', null, 'panel card');
+          const isFiltered = Boolean(q) || !openOnly;
+          if (isFiltered) {
+            empty.append(el('h3', 'No matching proposals'),
+              el('p', 'Clear filters to see the default open queue.'),
+              button('Clear filters', () => {
+                query.value = '';
+                filter.checked = true;
+                query.focus();
+                form.requestSubmit(submit);
+              }, 'primary'));
+          } else {
+            empty.append(el('h3', 'No open proposals'), el('p', 'There are no proposals waiting for a decision.'));
+          }
+          grid.append(empty);
+        }
         for (const item of items) {
           const card = el('article', null, 'panel card');
           card.append(el('h3', catalog ? item.name : item.skill || item.id),
             el('p', catalog ? item.description : `${item.status} · ${item.id}`));
           if (catalog && item.latest_reviewed) card.append(el('small', `Reviewed: ${item.latest_reviewed}`));
-          card.append(button(catalog ? 'View skill' : active.tracked.review ? 'Review proposal' : 'View proposal', () => openDetail(catalog, item)));
+          const control = button(catalog ? 'View skill' : active.tracked.review ? 'Review proposal' : 'View proposal', () => openDetail(catalog, item));
+          if (!catalog) control.dataset.proposalId = item.id;
+          card.append(control);
           grid.append(card);
         }
       } catch (error) { if (current()) status.textContent = error.message; }
@@ -187,6 +210,13 @@ async function navigate(next) {
     };
     form.addEventListener('submit', (e) => { e.preventDefault(); if (!submit.disabled) load(); });
     await load();
+    if (!catalog && current() && focusProposal && document.activeElement === document.body) {
+      const result = [...grid.querySelectorAll('[data-proposal-id]')]
+        .find(control => control.dataset.proposalId === focusProposal);
+      const heading = view.querySelector('h2');
+      heading.tabIndex = -1;
+      (result ?? heading).focus();
+    }
   } else if (next === 'activity') {
     try { const data = await rpc(active, 'audit', { limit: 50 }); if (current()) view.append(pre(data)); }
     catch (error) { if (current()) status.textContent = error.message; }
@@ -839,7 +869,7 @@ async function openDetail(catalog, item, targetVersion = null) {
       const result = await rpc(active, method, input);
       if (current()) {
         dialog.close();
-        const refresh = navigate(section);
+        const refresh = navigate(section, {focusProposal: method === 'decide_proposal' ? id : undefined});
         const nextView = revision;
         await refresh;
         if (session === active && nextView === revision) $('status').textContent = success(result);

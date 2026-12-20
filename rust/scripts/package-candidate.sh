@@ -51,7 +51,8 @@ archive="$destination/$bundle.tar.gz"
 stage=$(mktemp -d "$destination/.skillstore-candidate.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 payload="$stage/$bundle"
-mkdir -p -- "$payload/bin" "$payload/plugins/skillstore" "$payload/plugins/skillstore-backup"
+mkdir -p -- "$payload/bin" "$payload/plugins/skillstore" "$payload/plugins/skillstore-backup" \
+    "$payload/plugins/skillstore-sync" "$payload/integrations/openclaw/skillstore-sync"
 
 existing_sha=$(hash < "$binary")
 install -m 0755 -- "$binary" "$payload/bin/soulsteads-skillstore"
@@ -74,7 +75,10 @@ for alias in soulsteads-skillstore skillstore; do
 done
 
 for path in LICENSE NOTICE plugins/skillstore/__init__.py plugins/skillstore/plugin.yaml \
-    plugins/skillstore-backup/__init__.py plugins/skillstore-backup/plugin.yaml; do
+    plugins/skillstore-backup/__init__.py plugins/skillstore-backup/plugin.yaml \
+    plugins/skillstore-sync/__init__.py plugins/skillstore-sync/plugin.yaml plugins/skillstore-sync/sync.py \
+    integrations/openclaw/skillstore-sync/index.js integrations/openclaw/skillstore-sync/package.json \
+    integrations/openclaw/skillstore-sync/openclaw.plugin.json; do
     [[ -f $repo/$path && ! -L $repo/$path ]] || fail "required bundle file is missing or linked: $path"
     install -m 0644 -- "$repo/$path" "$payload/$path"
     cmp -s -- "$repo/$path" "$payload/$path" || fail "bundle file changed during packaging: $path"
@@ -84,8 +88,10 @@ cat > "$payload/README.txt" <<'NOTICE'
 Native Skillstore candidate for local review only. Not a published release.
 
 Run bin/soulsteads-skillstore or bin/skillstore. Both names use the same native binary.
-The optional plugins/ directories contain the unchanged Hermes-host adapters;
-they are not required for native CLI use. No Python Skillstore core is bundled.
+The optional plugins/ directories contain the Hermes catalog, local backups, and
+registry sync adapters. integrations/openclaw/skillstore-sync contains the
+OpenClaw registry sync adapter. Both sync adapters can invoke this binary with
+the auto-sync subcommand. No Python Skillstore core is bundled.
 The candidate does not install these files into your system or Hermes configuration.
 NOTICE
 printf 'Rust version: %s\nPlatform: %s-%s\nExecutable SHA-256: %s\nInput: caller-supplied native executable; source commit is not attested by this package.\n' \

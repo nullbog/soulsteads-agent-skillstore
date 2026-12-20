@@ -1,6 +1,8 @@
 from base64 import b64encode
+import gzip
 from hashlib import sha256
 import json
+import mimetypes
 import os
 from http.client import HTTPConnection
 from pathlib import Path
@@ -10,7 +12,7 @@ from threading import Thread
 
 import pytest
 
-from skillstore import package as pkg
+from skillstore import mcp_skills, package as pkg
 from skillstore.errors import UsageError
 from skillstore.server import add_token, revoke_tokens
 from skillstore.store import LocalStore, make_actor
@@ -131,6 +133,40 @@ def test_opt_in_skills_serve_exact_reviewed_files(http, registry):
         else:
             assert content['text'].encode() == data
     assert registry.audit() == audit
+
+
+def test_resource_media_types_ignore_platform_aac_and_srt_aliases(registry, monkeypatch):
+    host_types = mimetypes.MimeTypes()
+    host_types.add_type('audio/x-aac', '.aac')
+    host_types.add_type('application/x-subrip', '.srt')
+    host_types.add_type('text/x-fixture', '.fixture')
+    monkeypatch.setattr(mimetypes, 'guess_type', host_types.guess_type)
+    audio = b'\xff\xf1synthetic audio'
+    captions = b'1\n00:00:00,000 --> 00:00:01,000\nFixture\n'
+    compressed = gzip.compress(captions, mtime=0)
+    fixtures = {
+        'assets/Audio.AAC': ('audio/aac', 'blob', audio),
+        'references/captions.SRT': ('text/plain', 'text', captions),
+        'references/captions.srt.gz': ('text/plain', 'blob', compressed),
+        'assets/.aac': ('application/octet-stream', 'blob', audio),
+        'references/notes.fixture': ('text/x-fixture', 'text', b'Still uses the host fallback.\n'),
+    }
+    files = {
+        'SKILL.md': (b'---\nname: media\ndescription: Media fixture.\n---\nInstructions.\n', False),
+        **{path: (data, False) for path, (_, _, data) in fixtures.items()},
+    }
+    registry.submit(pkg.pack(files), '1.0.0', make_actor('author'))
+    registry.review('media', '1.0.0', 'approve', make_actor('reviewer'))
+
+    resources = mcp_skills.call(registry, 'resources/list', {})['resources']
+    listed = {resource['name']: resource for resource in resources}
+    for path, (mime, representation, data) in fixtures.items():
+        resource = listed[path]
+        assert resource['mimeType'] == mime
+        uri = resource['uri']
+        content, = mcp_skills.call(registry, 'resources/read', {'uri': uri})['contents']
+        expected = data.decode() if representation == 'text' else b64encode(data).decode()
+        assert content == {'uri': uri, 'mimeType': mime, representation: expected}
 
 
 @pytest.mark.parametrize('http', [True], indirect=True)

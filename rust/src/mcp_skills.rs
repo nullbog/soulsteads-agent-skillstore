@@ -7,6 +7,7 @@ use crate::{
     registry::{Registry, RegistryError},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use num_bigint::BigUint;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
@@ -120,9 +121,12 @@ fn mime(path: &str) -> &'static str {
     let extension = extension.to_ascii_lowercase();
     match extension.as_str() {
         "md" | "markdown" => "text/markdown",
-        "txt" => "text/plain",
+        "txt" | "srt" => "text/plain",
         "csv" => "text/csv",
         "tsv" => "text/tab-separated-values",
+        "vtt" => "text/vtt",
+        "rst" => "text/prs.fallenstein.rst",
+        "diff" | "patch" => "text/x-diff",
         "html" | "htm" => "text/html",
         "css" => "text/css",
         "js" | "mjs" => "text/javascript",
@@ -139,17 +143,23 @@ fn mime(path: &str) -> &'static str {
         "ico" => "image/vnd.microsoft.icon",
         "avif" => "image/avif",
         "bmp" => "image/bmp",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
         "tif" | "tiff" => "image/tiff",
         "wasm" => "application/wasm",
         "sql" => "application/sql",
         "tex" => "text/x-tex",
         "rtf" => "application/rtf",
-        "tar" | "tgz" | "tbz2" | "txz" | "taz" => "application/x-tar",
+        "tar" | "tgz" | "tbz2" | "txz" | "taz" | "tz" => "application/x-tar",
+        "7z" => "application/x-7z-compressed",
+        "apk" => "application/vnd.android.package-archive",
         "gz" => "application/gzip",
         "zst" => "application/zstd",
         "mp3" => "audio/mpeg",
+        "aac" => "audio/aac",
         "wav" => "audio/x-wav",
-        "ogg" => "audio/ogg",
+        "ogg" | "oga" => "audio/ogg",
+        "ogv" => "video/ogg",
         "m4a" => "audio/mp4",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
@@ -173,24 +183,25 @@ fn mime(path: &str) -> &'static str {
     }
 }
 
+fn ascii_string_size(value: &str) -> usize {
+    2 + value
+        .chars()
+        .map(|c| match c {
+            '\\' | '"' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            ' '..='~' => 1,
+            other => other.len_utf16() * 6,
+        })
+        .sum::<usize>()
+}
+
 fn ascii_json_size(value: &Value) -> usize {
-    fn string_size(value: &str) -> usize {
-        2 + value
-            .chars()
-            .map(|c| match c {
-                '\\' | '"' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-                ' '..='~' => 1,
-                other => other.len_utf16() * 6,
-            })
-            .sum::<usize>()
-    }
     match value {
-        Value::String(value) => string_size(value),
+        Value::String(value) => ascii_string_size(value),
         Value::Object(map) => {
             2 + 2 * map.len().saturating_sub(1)
                 + map
                     .iter()
-                    .map(|(key, val)| string_size(key) + 2 + ascii_json_size(val))
+                    .map(|(key, val)| ascii_string_size(key) + 2 + ascii_json_size(val))
                     .sum::<usize>()
         }
         Value::Array(items) => {
@@ -200,6 +211,61 @@ fn ascii_json_size(value: &Value) -> usize {
         Value::Bool(true) => 4,
         Value::Bool(false) => 5,
         Value::Number(number) => number.to_string().len(),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Projection {
+    Skills,
+    Resources,
+}
+
+#[derive(Clone)]
+enum CoreValue {
+    Scalar(Value),
+    Array(Vec<CoreValue>),
+    Object(BTreeMap<String, CoreValue>),
+    // Resource methods validate the JSON size without serializing frontmatter.
+    LargeInteger { json_size: usize },
+}
+
+impl CoreValue {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Scalar(value) => value.as_str(),
+            _ => None,
+        }
+    }
+
+    fn json_size(&self) -> usize {
+        match self {
+            Self::Scalar(value) => ascii_json_size(value),
+            Self::Array(items) => {
+                2 + 2 * items.len().saturating_sub(1)
+                    + items.iter().map(Self::json_size).sum::<usize>()
+            }
+            Self::Object(map) => {
+                2 + 2 * map.len().saturating_sub(1)
+                    + map
+                        .iter()
+                        .map(|(key, val)| ascii_string_size(key) + 2 + val.json_size())
+                        .sum::<usize>()
+            }
+            Self::LargeInteger { json_size } => *json_size,
+        }
+    }
+
+    fn into_json(self) -> Result<Value, ()> {
+        match self {
+            Self::Scalar(value) => Ok(value),
+            Self::Array(items) => items.into_iter().map(Self::into_json).collect(),
+            Self::Object(map) => map
+                .into_iter()
+                .map(|(key, val)| Ok((key, val.into_json()?)))
+                .collect::<Result<Map<_, _>, _>>()
+                .map(Value::Object),
+            Self::LargeInteger { .. } => Err(()),
+        }
     }
 }
 
@@ -230,7 +296,7 @@ fn tag_name(tag: Option<&Tag>) -> Result<Option<&str>, ()> {
 // Core implicit inference happens before this call. Explicit !!int also uses
 // Python's integer constructor, where underscores between digits are accepted
 // (and one underscore immediately after a radix prefix is permitted).
-fn integer(text: &str) -> Result<Value, ()> {
+fn integer(text: &str, projection: Projection) -> Result<CoreValue, ()> {
     fn digits(raw: &str, radix: u32) -> Result<String, ()> {
         let mut normalized = String::with_capacity(raw.len());
         for part in raw.split('_') {
@@ -252,26 +318,66 @@ fn integer(text: &str) -> Result<Value, ()> {
         .strip_prefix("0o")
         .map(|d| (d, 8))
         .or_else(|| text.strip_prefix("0x").map(|d| (d, 16)));
-    if let Some((raw, radix)) = prefixed {
+    let (value, radix, negative) = if let Some((raw, radix)) = prefixed {
         let raw = raw.trim_end();
-        let value = digits(raw.strip_prefix('_').unwrap_or(raw), radix)?;
-        return u64::from_str_radix(&value, radix)
-            .map(Value::from)
-            .map_err(|_| ());
+        (
+            digits(raw.strip_prefix('_').unwrap_or(raw), radix)?,
+            radix,
+            false,
+        )
+    } else {
+        let text = text.trim();
+        let (sign, raw) = text
+            .strip_prefix('-')
+            .map_or((false, text.strip_prefix('+').unwrap_or(text)), |raw| {
+                (true, raw)
+            });
+        (digits(raw, 10)?, 10, sign)
+    };
+    let bounded = if negative {
+        format!("-{value}").parse::<i64>().map(Value::from)
+    } else {
+        u64::from_str_radix(&value, radix).map(Value::from)
+    };
+    match bounded {
+        Ok(value) => return Ok(CoreValue::Scalar(value)),
+        Err(_) if matches!(projection, Projection::Skills) => return Err(()),
+        Err(_) => {}
     }
-    let text = text.trim();
-    if let Some(raw) = text.strip_prefix('-') {
-        let value = digits(raw, 10)?;
-        return format!("-{value}")
-            .parse::<i64>()
-            .map(Value::from)
-            .map_err(|_| ());
+
+    // The portable default JSON encoder limits integers to 4300 decimal
+    // digits. Bound the radix conversion before allocating the decimal form.
+    const MAX_DECIMAL_DIGITS: usize = 4300;
+    const MAX_RADIX_DIGITS: usize = 5000;
+    let len = if radix == 10 {
+        if value.len() > MAX_DECIMAL_DIGITS {
+            return Err(());
+        }
+        value.trim_start_matches('0').len()
+    } else {
+        let digits = value.trim_start_matches('0');
+        if digits.len() > MAX_RADIX_DIGITS {
+            return Err(());
+        }
+        BigUint::parse_bytes(digits.as_bytes(), radix)
+            .ok_or(())?
+            .to_str_radix(10)
+            .len()
+    };
+    if len > MAX_DECIMAL_DIGITS {
+        return Err(());
     }
-    let value = digits(text.strip_prefix('+').unwrap_or(text), 10)?;
-    value.parse::<u64>().map(Value::from).map_err(|_| ())
+    Ok(CoreValue::LargeInteger {
+        json_size: len + usize::from(negative),
+    })
 }
 
-fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value, ()> {
+fn scalar(
+    text: String,
+    style: TScalarStyle,
+    tag: Option<&Tag>,
+    projection: Projection,
+) -> Result<CoreValue, ()> {
     let explicit = tag_name(tag)?;
     let infer = matches!(style, TScalarStyle::Plain)
         || tag.is_some_and(|t| t.handle.is_empty() && t.suffix == "!");
@@ -301,7 +407,7 @@ fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value,
             "false" | "no" | "off" => Ok(false.into()),
             _ => Err(()),
         },
-        "int" => integer(&text),
+        "int" => return integer(&text, projection),
         "float" => {
             // Python's allow_nan=False rejects all non-finite Core spellings.
             let parsed = crate::frontmatter::parse_float(&text).ok_or(())?;
@@ -311,12 +417,14 @@ fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value,
         }
         _ => Err(()),
     }
+    .map(CoreValue::Scalar)
 }
 
 struct Core<'a> {
     parser: Parser<std::str::Chars<'a>>,
-    anchors: HashMap<usize, Value>,
+    anchors: HashMap<usize, CoreValue>,
     budget: usize,
+    projection: Projection,
 }
 
 impl Core<'_> {
@@ -330,11 +438,11 @@ impl Core<'_> {
         self.budget = self.budget.checked_sub(amount).ok_or(())?;
         Ok(())
     }
-    fn pairs(&mut self, depth: usize) -> Result<Value, ()> {
+    fn pairs(&mut self, depth: usize) -> Result<CoreValue, ()> {
         let mut pairs = Vec::new();
         loop {
             match self.next()? {
-                Event::SequenceEnd => return Ok(Value::Array(pairs)),
+                Event::SequenceEnd => return Ok(CoreValue::Array(pairs)),
                 Event::MappingStart(0, tag)
                     if matches!(tag_name(tag.as_ref())?, None | Some("map")) => {}
                 _ => return Err(()),
@@ -349,11 +457,11 @@ impl Core<'_> {
             }
             // PyYAML's safe constructors preserve order and duplicates as
             // pairs, which become arrays on the wire, not JSON objects.
-            pairs.push(Value::Array(vec![key, value]));
+            pairs.push(CoreValue::Array(vec![key, value]));
         }
     }
 
-    fn value(&mut self, event: Event, depth: usize) -> Result<Value, ()> {
+    fn value(&mut self, event: Event, depth: usize) -> Result<CoreValue, ()> {
         if depth > 64 {
             return Err(());
         }
@@ -361,12 +469,12 @@ impl Core<'_> {
         let (value, anchor) = match event {
             Event::Alias(id) => {
                 let value = self.anchors.get(&id).ok_or(())?;
-                let cost = ascii_json_size(value);
+                let cost = value.json_size();
                 self.spend(cost)?;
                 return self.anchors.get(&id).cloned().ok_or(());
             }
             Event::Scalar(value, style, anchor, tag) => {
-                (scalar(value, style, tag.as_ref())?, anchor)
+                (scalar(value, style, tag.as_ref(), self.projection)?, anchor)
             }
             Event::SequenceStart(anchor, tag)
                 if matches!(tag_name(tag.as_ref())?, Some("omap" | "pairs")) =>
@@ -384,30 +492,30 @@ impl Core<'_> {
                     }
                     seq.push(self.value(next, depth + 1)?);
                 }
-                (Value::Array(seq), anchor)
+                (CoreValue::Array(seq), anchor)
             }
             Event::MappingStart(anchor, tag)
                 if matches!(tag_name(tag.as_ref())?, None | Some("map")) =>
             {
-                let mut map = Map::new();
+                let mut map = BTreeMap::new();
                 loop {
                     let next = self.next()?;
                     if matches!(next, Event::MappingEnd) {
                         break;
                     }
-                    let Value::String(key) = self.value(next, depth + 1)? else {
+                    let CoreValue::Scalar(Value::String(key)) = self.value(next, depth + 1)? else {
                         return Err(());
                     };
                     let next = self.next()?;
                     let value = self.value(next, depth + 1)?;
                     map.insert(key, value);
                 }
-                (Value::Object(map), anchor)
+                (CoreValue::Object(map), anchor)
             }
             _ => return Err(()),
         };
         if anchor != 0 {
-            self.spend(ascii_json_size(&value))?;
+            self.spend(value.json_size())?;
             if self.anchors.insert(anchor, value.clone()).is_some() {
                 return Err(());
             }
@@ -416,7 +524,7 @@ impl Core<'_> {
     }
 }
 
-fn core_frontmatter(data: &[u8]) -> Result<Value, ()> {
+fn core_frontmatter(data: &[u8], projection: Projection) -> Result<CoreValue, ()> {
     let text = std::str::from_utf8(data)
         .map_err(|_| ())?
         .trim_start_matches('\u{feff}');
@@ -457,6 +565,7 @@ fn core_frontmatter(data: &[u8]) -> Result<Value, ()> {
         parser: Parser::new_from_str(&yaml),
         anchors: HashMap::new(),
         budget: 2 * MAX_ENTRY,
+        projection,
     };
     if !matches!(core.next()?, Event::StreamStart) || !matches!(core.next()?, Event::DocumentStart)
     {
@@ -464,7 +573,7 @@ fn core_frontmatter(data: &[u8]) -> Result<Value, ()> {
     }
     let event = core.next()?;
     let root = core.value(event, 0)?;
-    if !root.is_object()
+    if !matches!(root, CoreValue::Object(_))
         || !matches!(core.next()?, Event::DocumentEnd)
         || !matches!(core.next()?, Event::StreamEnd)
     {
@@ -475,11 +584,17 @@ fn core_frontmatter(data: &[u8]) -> Result<Value, ()> {
 
 struct Loaded {
     entry: Value,
+    description: String,
     files: Tree,
     paths: BTreeMap<String, String>,
 }
 
-fn load(source: &impl Source, name: &str, version: &str) -> Result<Loaded, CallError> {
+fn load(
+    source: &impl Source,
+    name: &str,
+    version: &str,
+    projection: Projection,
+) -> Result<Loaded, CallError> {
     let release = source.release(name, version)?;
     if release["status"] != "reviewed" {
         return Err(CallError::NotFound);
@@ -498,10 +613,19 @@ fn load(source: &impl Source, name: &str, version: &str) -> Result<Loaded, CallE
         return Err(CallError::NotFound);
     }
     let file = files.get("SKILL.md").ok_or(CallError::Unavailable)?;
-    let frontmatter = core_frontmatter(&file.content).map_err(|_| CallError::NotFound)?;
-    if frontmatter["name"] != name || !frontmatter["description"].is_string() {
+    let frontmatter =
+        core_frontmatter(&file.content, projection).map_err(|_| CallError::NotFound)?;
+    let CoreValue::Object(fields) = &frontmatter else {
+        return Err(CallError::NotFound);
+    };
+    if fields.get("name").and_then(CoreValue::as_str) != Some(name) {
         return Err(CallError::NotFound);
     }
+    let description = fields
+        .get("description")
+        .and_then(CoreValue::as_str)
+        .ok_or(CallError::NotFound)?
+        .to_owned();
     let root = format!("{PREFIX}{version}/{name}/");
     let mut paths = BTreeMap::new();
     let mut resources = Vec::new();
@@ -512,13 +636,19 @@ fn load(source: &impl Source, name: &str, version: &str) -> Result<Loaded, CallE
         );
         paths.insert(uri, path);
     }
-    let entry =
-        json!({"uri":format!("{root}SKILL.md"),"frontmatter":frontmatter,"resources":resources});
-    if ascii_json_size(&entry) > MAX_ENTRY {
+    let mut entry =
+        json!({"uri":format!("{root}SKILL.md"),"frontmatter":null,"resources":resources});
+    // Account for the full entry, including frontmatter, for both projections.
+    if ascii_json_size(&entry) - ascii_json_size(&Value::Null) + frontmatter.json_size() > MAX_ENTRY
+    {
         return Err(CallError::NotFound);
+    }
+    if matches!(projection, Projection::Skills) {
+        entry["frontmatter"] = frontmatter.into_json().map_err(|_| CallError::NotFound)?;
     }
     Ok(Loaded {
         entry,
+        description,
         files,
         paths,
     })
@@ -557,7 +687,7 @@ fn skills_page(source: &impl Source, params: &Map<String, Value>) -> Result<Valu
     }
     let mut entries = Vec::new();
     for &(name, version) in candidates.iter().take(PAGE_SIZE) {
-        match load(source, name, version) {
+        match load(source, name, version, Projection::Skills) {
             Ok(skill) => entries.push(skill.entry),
             Err(CallError::NotFound) => {}
             Err(err) => return Err(err),
@@ -599,7 +729,7 @@ fn resources_page(source: &impl Source, params: &Map<String, Value>) -> Result<V
     candidates.sort_unstable();
     let mut resources = Vec::new();
     for &(name, version) in candidates.iter().take(RESOURCE_PAGE) {
-        match load(source, name, version) {
+        match load(source, name, version, Projection::Resources) {
             Ok(skill) => {
                 // Python iterates sorted raw manifest paths, not encoded URI
                 // sort order. Follow the already ordered entries.
@@ -612,7 +742,7 @@ fn resources_page(source: &impl Source, params: &Map<String, Value>) -> Result<V
                     let mut summary = json!({"uri":uri,"name":path,"mimeType":mime(path)});
                     if skill.entry["uri"] == uri {
                         summary["name"] = name.into();
-                        summary["description"] = skill.entry["frontmatter"]["description"].clone();
+                        summary["description"] = skill.description.as_str().into();
                     }
                     resources.push(summary);
                 }
@@ -649,10 +779,11 @@ fn project(
     if method == "skills/get" && uri != format!("{PREFIX}{version}/{name}/SKILL.md") {
         return Err(CallError::NotFound);
     }
-    let skill = load(source, name, version)?;
     if method == "skills/get" {
+        let skill = load(source, name, version, Projection::Skills)?;
         return Ok(json!({"skill":skill.entry}));
     }
+    let skill = load(source, name, version, Projection::Resources)?;
     let path = skill.paths.get(uri).ok_or(CallError::NotFound)?;
     let file = skill.files.get(path).ok_or(CallError::Unavailable)?;
     let mime = mime(path);
@@ -709,6 +840,18 @@ mod tests {
 
     fn select(uri: &str) -> Map<String, Value> {
         Map::from_iter([("uri".into(), Value::String(uri.into()))])
+    }
+
+    fn integer(text: &str) -> Result<Value, ()> {
+        super::integer(text, Projection::Skills)?.into_json()
+    }
+
+    fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value, ()> {
+        super::scalar(text, style, tag, Projection::Skills)?.into_json()
+    }
+
+    fn core_frontmatter(data: &[u8]) -> Result<Value, ()> {
+        super::core_frontmatter(data, Projection::Skills)?.into_json()
     }
 
     #[test]
@@ -785,6 +928,18 @@ mod tests {
             ("assets/.hidden.js", "text/javascript"),
             ("assets/.MD", "text/markdown"),
             ("assets/app.WEBMANIFEST", "application/manifest+json"),
+            ("references/captions.vtt.gz", "text/vtt"),
+            ("references/captions.srt", "text/plain"),
+            ("references/overview.rst", "text/prs.fallenstein.rst"),
+            ("references/change.PATCH", "text/x-diff"),
+            ("assets/photo.HEIC", "image/heic"),
+            ("assets/photo.heif", "image/heif"),
+            ("assets/audio.oga", "audio/ogg"),
+            ("assets/video.ogv", "video/ogg"),
+            ("assets/audio.aac", "audio/aac"),
+            ("assets/app.apk", "application/vnd.android.package-archive"),
+            ("assets/archive.7z", "application/x-7z-compressed"),
+            ("assets/archive.tz", "application/x-tar"),
         ] {
             assert_eq!(mime(path), mime_type, "{path}");
         }
@@ -848,5 +1003,91 @@ mod tests {
             project(&fixture, "resources/read", &select(&guide)),
             Err(CallError::NotFound)
         ));
+    }
+
+    #[test]
+    fn raw_resources_keep_review_and_manifest_checks_with_large_integers() {
+        fn fixture(frontmatter: &str, reviewed: bool) -> Fixture {
+            Fixture {
+                files: Tree::from([
+                    (
+                        "SKILL.md".into(),
+                        File {
+                            content: format!("---\n{frontmatter}\n---\nInstruction.\n")
+                                .into_bytes(),
+                            executable: false,
+                        },
+                    ),
+                    (
+                        "references/guide.md".into(),
+                        File {
+                            content: b"Guide.\n".to_vec(),
+                            executable: false,
+                        },
+                    ),
+                ]),
+                reviewed,
+            }
+        }
+
+        let root = "skill://versions/1.0.0/scalar-types/";
+        let skill = select(&format!("{root}SKILL.md"));
+        let guide = select(&format!("{root}references/guide.md"));
+        let missing = select(&format!("{root}references/missing.md"));
+        let large = "name: scalar-types\ndescription: Fixture\nmetadata: [18446744073709551616, -9223372036854775809, 0x10000000000000000]";
+        let reviewed = fixture(large, true);
+        assert_eq!(
+            project(&reviewed, "skills/list", &Map::new()).unwrap()["skills"],
+            json!([])
+        );
+        assert!(matches!(
+            project(&reviewed, "skills/get", &skill),
+            Err(CallError::NotFound)
+        ));
+        let resources = project(&reviewed, "resources/list", &Map::new()).unwrap();
+        assert_eq!(resources["resources"].as_array().unwrap().len(), 2);
+        assert_eq!(resources["resources"][0]["description"], "Fixture");
+        assert_eq!(
+            project(&reviewed, "resources/read", &skill).unwrap()["contents"][0]["text"],
+            std::str::from_utf8(&reviewed.files["SKILL.md"].content).unwrap()
+        );
+        assert_eq!(
+            project(&reviewed, "resources/read", &guide).unwrap()["contents"][0]["text"],
+            "Guide.\n"
+        );
+        assert!(matches!(
+            project(&reviewed, "resources/read", &missing),
+            Err(CallError::NotFound)
+        ));
+
+        let too_large = format!("{large}\nwide: {}", "9".repeat(4301));
+        let aliased_over_limit = format!(
+            "{large}\nwide: &wide {}\nrepeat: [{}]",
+            "9".repeat(4300),
+            vec!["*wide"; 64].join(",")
+        );
+        for denied in [
+            fixture(large, false),
+            fixture(
+                &format!("{large}\nunsupported: {{18446744073709551616: key}}"),
+                true,
+            ),
+            fixture(&format!("{large}\nunsupported: .nan"), true),
+            fixture(
+                "name: scalar-types\ndescription: 18446744073709551616",
+                true,
+            ),
+            fixture(&too_large, true),
+            fixture(&aliased_over_limit, true),
+        ] {
+            assert_eq!(
+                project(&denied, "resources/list", &Map::new()).unwrap()["resources"],
+                json!([])
+            );
+            assert!(matches!(
+                project(&denied, "resources/read", &guide),
+                Err(CallError::NotFound)
+            ));
+        }
     }
 }

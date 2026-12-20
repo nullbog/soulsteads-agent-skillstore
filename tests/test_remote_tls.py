@@ -3,6 +3,7 @@
 import shutil
 import ssl
 import subprocess
+from pathlib import Path
 from threading import Thread
 from typing import cast
 
@@ -14,15 +15,14 @@ from skillstore.server import Handler, add_token, make_server, revoke_tokens
 from skillstore.store import LocalStore
 
 
-@pytest.fixture
-def tls_registry(tmp_path, monkeypatch):
+def self_signed_certificate(directory: Path) -> tuple[Path, Path]:
     openssl = shutil.which('openssl')
     if openssl is None:
         pytest.skip('HTTPS qualification requires the openssl CLI')
     assert openssl is not None
-    cert, key = tmp_path / 'registry.pem', tmp_path / 'registry-key.pem'
+    cert, key = directory / 'registry.pem', directory / 'registry-key.pem'
     # Explicit config also works with openssl versions without req -addext.
-    config = tmp_path / 'openssl.cnf'
+    config = directory / 'openssl.cnf'
     config.write_text(
         '[req]\nprompt = no\ndistinguished_name = dn\nx509_extensions = ext\n'
         '[dn]\nCN = Skillstore test registry\n'
@@ -33,6 +33,12 @@ def tls_registry(tmp_path, monkeypatch):
         openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
         '-config', str(config), '-keyout', str(key), '-out', str(cert),
     ], check=True, capture_output=True, timeout=15)
+    return cert, key
+
+
+@pytest.fixture
+def tls_registry(tmp_path, monkeypatch):
+    cert, key = self_signed_certificate(tmp_path)
     empty_ca_dir = tmp_path / 'empty-ca'
     empty_ca_dir.mkdir()
     monkeypatch.setenv('SSL_CERT_DIR', str(empty_ca_dir))
@@ -78,12 +84,32 @@ def test_private_registry_accepts_trusted_https_and_revokes_access(tls_registry,
 @pytest.mark.parametrize('trusted', [False, True], ids=['untrusted-certificate', 'hostname-mismatch'])
 def test_https_verification_failure_sends_no_registry_request(tls_registry, tmp_path, monkeypatch, trusted):
     _, port, token, cert, requests = tls_registry
-    # The cert only names 127.0.0.1, not localhost. Likewise, the empty trust
-    # file excludes the fixture's independently generated certificate.
-    empty_ca = tmp_path / 'empty-ca.pem'
-    empty_ca.touch()
-    monkeypatch.setenv('SSL_CERT_FILE', str(cert if trusted else empty_ca))
+    # Only the trusted case loads the registry's certificate, whose SAN names 127.0.0.1.
+    if not trusted:
+        unrelated = tmp_path / 'unrelated'
+        unrelated.mkdir()
+        cert, _ = self_signed_certificate(unrelated)
+    monkeypatch.setenv('SSL_CERT_FILE', str(cert))
     host = 'localhost' if trusted else '127.0.0.1'
     with pytest.raises(SkillstoreError, match='CERTIFICATE_VERIFY_FAILED'):
         RemoteStore(f'https://{host}:{port}', token).info()
+    assert requests == []
+
+
+@pytest.mark.parametrize('contents', ['', 'This is not a PEM certificate.'], ids=['empty', 'malformed'])
+def test_invalid_ca_bundle_fails_before_opening_https_connection(
+    tls_registry, tmp_path, monkeypatch, contents
+):
+    _, port, token, _, requests = tls_registry
+    bundle = tmp_path / 'invalid-ca.pem'
+    bundle.write_text(contents)
+    monkeypatch.setenv('SSL_CERT_FILE', str(bundle))
+
+    def unexpected_connection(*_args, **_kwargs):
+        pytest.fail('an invalid CA bundle must fail before opening a connection')
+
+    monkeypatch.setattr('urllib.request.OpenerDirector.open', unexpected_connection)
+    with pytest.raises(SkillstoreError) as failure:
+        RemoteStore(f'https://127.0.0.1:{port}', token).info()
+    assert isinstance(failure.value.__context__, ssl.SSLError)
     assert requests == []

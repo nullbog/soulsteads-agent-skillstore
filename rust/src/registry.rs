@@ -23,6 +23,9 @@ pub enum RegistryError {
     Busy,
     PendingTransaction,
     NoReviewedRelease,
+    InstructionsNotReviewed,
+    InstructionsDigestMismatch,
+    InstructionsIntegrity,
     Package(crate::package::PackageError),
     Tree(crate::package_tree::TreeError),
     Catalog(crate::catalog::CatalogError),
@@ -47,6 +50,13 @@ impl fmt::Display for RegistryError {
             Self::Tree(error) => fmt::Display::fmt(error, f),
             Self::Catalog(error) => fmt::Display::fmt(error, f),
             Self::NoReviewedRelease => f.write_str("skill has no reviewed release"),
+            Self::InstructionsNotReviewed => {
+                f.write_str("instructions are available for reviewed catalog releases")
+            }
+            Self::InstructionsDigestMismatch => f.write_str("the selected release digest differs"),
+            Self::InstructionsIntegrity => {
+                f.write_str("the selected release package failed verification")
+            }
             Self::NotFound(path) => write!(f, "registry entry not found: {path}"),
             Self::LookupNotFound(message) => f.write_str(message),
             Self::InvalidRecord(path) => write!(f, "invalid registry record: {path}"),
@@ -334,10 +344,17 @@ fn verified_tree(
         .get("digest")
         .and_then(Value::as_str)
         .ok_or(RegistryError::InvalidRecord("release.json"))?;
-    let dir = directory_at(&release, "package", "package")?;
+    read_verified_release_tree(&release, expected, &format!("{name}@{version}"))
+}
+
+fn read_verified_release_tree(
+    release: &OwnedFd,
+    expected: &str,
+    label: &str,
+) -> Result<crate::package::Tree, RegistryError> {
+    let dir = directory_at(release, "package", "package")?;
     let files = crate::package_tree::read_tree_at(dir).map_err(RegistryError::Tree)?;
-    crate::package::verify_digest(&files, expected, &format!("{name}@{version}"))
-        .map_err(RegistryError::Package)?;
+    crate::package::verify_digest(&files, expected, label).map_err(RegistryError::Package)?;
     Ok(files)
 }
 
@@ -595,6 +612,40 @@ impl Registry {
         })
     }
 
+    /// The original exact UTF-8 contents, read under the reviewed release lock.
+    pub fn instructions(
+        &self,
+        name: &str,
+        version: &str,
+        digest: &str,
+    ) -> Result<String, RegistryError> {
+        validate_release_path(name, version)?;
+        self.with_read_lock(|root| {
+            let (release, record) = open_release(root, name, version)?;
+            if record["status"].as_str() != Some("reviewed") {
+                return Err(RegistryError::InstructionsNotReviewed);
+            }
+            if record["digest"].as_str() != Some(digest) {
+                return Err(RegistryError::InstructionsDigestMismatch);
+            }
+            let mut files =
+                read_verified_release_tree(&release, digest, "selected reviewed release")
+                    .map_err(|_| RegistryError::InstructionsIntegrity)?;
+            if !crate::validation::validate(
+                files.iter().map(|(path, file)| (path.as_str(), file)),
+                Some(name),
+            )
+            .ok
+            {
+                return Err(RegistryError::InstructionsIntegrity);
+            }
+            let document = files
+                .remove("SKILL.md")
+                .ok_or(RegistryError::InstructionsIntegrity)?;
+            String::from_utf8(document.content).map_err(|_| RegistryError::InstructionsIntegrity)
+        })
+    }
+
     /// Compare exact releases after verifying both trees under one shared lock.
     pub fn diff(
         &self,
@@ -726,7 +777,13 @@ mod tests {
         ));
         {
             let writer = fs::File::open(home.path().join(".lock")).unwrap();
-            rustix::fs::flock(&writer, FlockOperation::NonBlockingLockExclusive).unwrap();
+            // Parallel tests can fork while the writer is open. Unlock before
+            // closing so their inherited descriptor cannot hold the fixture lock.
+            let _writer = crate::platform::FlockGuard::acquire(
+                writer,
+                FlockOperation::NonBlockingLockExclusive,
+            )
+            .unwrap();
             assert!(matches!(
                 registry.release("demo", "1.2.3-rc.1"),
                 Err(RegistryError::Busy)
@@ -734,11 +791,14 @@ mod tests {
         }
         let journal = home.path().join(".transaction.json");
         fs::write(&journal, "{}").unwrap();
-        assert!(matches!(
-            registry.release("demo", "1.2.3-rc.1"),
-            Err(RegistryError::PendingTransaction)
-        ));
-        assert_eq!(fs::read_to_string(journal).unwrap(), "{}");
+        let error = registry.release("demo", "1.2.3-rc.1").unwrap_err();
+        assert!(
+            matches!(error, RegistryError::PendingTransaction),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_to_string(&journal).unwrap(), "{}");
+        fs::remove_file(journal).unwrap();
+        assert_eq!(registry.release("demo", "1.2.3-rc.1").unwrap(), record);
     }
 
     #[test]

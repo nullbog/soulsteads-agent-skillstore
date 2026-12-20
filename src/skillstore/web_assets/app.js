@@ -3,6 +3,15 @@ const $ = (id) => document.getElementById(id);
 const tabs = [...$('tabs').querySelectorAll('button')];
 let session, section, revision = 0, detail = 0;
 let hasProposalDraft;
+let packageFields = 0;
+
+class PackageInputError extends Error {}
+class RegistryRejection extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+}
 
 function el(tag, text, cls) {
   const n = document.createElement(tag);
@@ -32,13 +41,78 @@ function field(form, title, type, required = false, choices = [], selected) {
   if (type === 'checkbox') label.append(input, el('span', title));
   else label.append(input);
   form.append(label);
+  if (type === 'file') {
+    const feedback = el('p', null, 'field-error');
+    feedback.id = `package-error-${++packageFields}`;
+    feedback.setAttribute('role', 'alert');
+    feedback.hidden = true;
+    form.append(feedback);
+    input.setAttribute('aria-describedby', feedback.id);
+    input.addEventListener('change', () => {
+      feedback.hidden = true;
+      feedback.textContent = '';
+      input.removeAttribute('aria-invalid');
+    });
+  }
   return input;
+}
+function showPackageError(input, file, error, moveFocus = () => true) {
+  if (!input || !(error instanceof PackageInputError)) return false;
+  if (input.files[0] !== file) return true;
+  const feedback = $(input.getAttribute('aria-describedby'));
+  input.setAttribute('aria-invalid', 'true');
+  feedback.hidden = false;
+  feedback.textContent = error.message;
+  fitPackageErrorWidth(feedback);
+  queueMicrotask(() => {
+    if (!input.isConnected || input.files[0] !== file || feedback.hidden) return;
+    if (moveFocus()) input.focus({ preventScroll: true });
+    const focused = document.activeElement;
+    if (focused === input || input.form.contains(focused)) revealPackageError(input, feedback, focused);
+  });
+  return true;
+}
+
+function fitPackageErrorWidth(feedback) {
+  // Pinch zoom narrows the visible area without reflowing the form.
+  const viewport = window.visualViewport;
+  if (viewport?.scale > 1) {
+    const offset = Math.max(0, feedback.getBoundingClientRect().left - viewport.offsetLeft);
+    const width = viewport.width - offset - 8;
+    if (width > 0) {
+      feedback.style.maxInlineSize = `${width}px`;
+      return;
+    }
+  }
+  feedback.style.removeProperty('max-inline-size');
+}
+
+window.visualViewport?.addEventListener('resize', () => {
+  document.querySelectorAll('.field-error:not([hidden])').forEach(fitPackageErrorWidth);
+});
+
+function revealPackageError(input, feedback, focused) {
+  const dialog = input.closest('dialog');
+  const scroller = dialog || document.scrollingElement;
+  const bounds = dialog?.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const viewTop = viewport?.offsetTop ?? 0;
+  const viewBottom = viewTop + (viewport?.height ?? window.innerHeight);
+  const top = Math.max(viewTop, bounds?.top ?? document.querySelector('.topbar').getBoundingClientRect().bottom) + 8;
+  const bottom = Math.min(viewBottom, bounds?.bottom ?? viewBottom) - 8;
+  const error = feedback.getBoundingClientRect();
+  const controls = focused.getBoundingClientRect();
+  let first = Math.min(error.top, controls.top, input.closest('label').getBoundingClientRect().top);
+  const last = Math.max(error.bottom, controls.bottom);
+  // When space is tight, keep the active editor and its feedback ahead of the upload label.
+  if (last - first > bottom - top) first = Math.min(error.top, controls.top);
+  if (last - first > bottom - top) return;
+  const delta = first < top ? first - top : Math.max(0, last - bottom);
+  if (delta) scroller.scrollBy({top: delta, behavior: 'instant'});
 }
 function pre(value) {
   return el('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
-class RpcRejection extends Error {}
-
 async function rpc(active, method, params = {}) {
   if (session !== active) throw new Error('Disconnected.');
   const res = await fetch('/v1/rpc', {
@@ -46,16 +120,14 @@ async function rpc(active, method, params = {}) {
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${active.token}` },
     body: JSON.stringify({ method, params }), signal: active.controller.signal,
   });
-  if (res.status === 401 || res.status === 403) {
-    throw new RpcRejection('Access denied. Check your token and role.');
-  }
+  if (res.status === 401 || res.status === 403) throw new RegistryRejection('Access denied. Check your token and role.');
   const data = await res.json();
   if (!res.ok || !data.ok) {
-    const message = data.message || `Request failed (${res.status}).`;
-    if (data.ok === false && [400, 404, 409, 413, 422].includes(res.status)) {
-      throw new RpcRejection(message);
-    }
-    throw new Error(message);
+    const rejected = data.ok === false && [400, 404, 409].includes(res.status) &&
+      ['usage_error', 'not_found', 'conflict', 'not_reviewed'].includes(data.error);
+    const ErrorType = res.status === 422 && data.error === 'validation_failed' ? PackageInputError
+      : rejected ? RegistryRejection : Error;
+    throw new ErrorType(data.message || `Request failed (${res.status}).`, data.error);
   }
   return data.result;
 }
@@ -83,9 +155,9 @@ $('connect').addEventListener('submit', async (e) => {
   }
   const focusInConnect = () => document.activeElement === document.body
     || $('connect-panel').contains(document.activeElement);
-  const active = { token, controller: new AbortController(),
-    catalogFilters: { query: '', include_unreviewed: false },
-    proposalFilters: { query: '', openOnly: true } };
+  const active = { token, controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false },
+    proposalFilters: { query: '', openOnly: true },
+    uncertainUploads: new Map(), reconciledUploads: new Map(), updateUploadForm: {} };
   session = active;
   $('token').value = '';
   $('submit').disabled = true;
@@ -114,7 +186,9 @@ $('connect').addEventListener('submit', async (e) => {
 $('disconnect').addEventListener('click', () => { reset(); $('token').focus(); });
 function mayCloseDetail() {
   if (session?.writing) return false;
-  return !hasProposalDraft?.() || window.confirm('Discard this unsent improvement proposal?');
+  const draft = hasProposalDraft?.();
+  if (draft === 'uncertain') return window.confirm('Close this draft? The earlier proposal still needs a registry check.');
+  return !draft || window.confirm('Discard this unsent improvement proposal?');
 }
 $('close').addEventListener('click', () => { if (mayCloseDetail()) $('detail').close(); });
 $('detail').addEventListener('cancel', event => { if (!mayCloseDetail()) event.preventDefault(); });
@@ -243,10 +317,16 @@ async function navigate(next, {focusProposal} = {}) {
   }
 }
 
-async function encodePackage(file) {
-  if (!file?.size) throw new Error('Choose a non-empty skill package.');
-  if (file.size > 24 * 1024 * 1024) throw new Error('Package too large (24 MiB maximum).');
-  const bytes = new Uint8Array(await file.arrayBuffer());
+async function readPackage(file) {
+  if (!file?.size) throw new PackageInputError('Choose a non-empty skill package.');
+  if (file.size > 24 * 1024 * 1024) throw new PackageInputError('Package too large (24 MiB maximum).');
+  const buffer = await file.arrayBuffer().catch(() => {
+    throw new PackageInputError('Could not read the skill package. Choose it again.');
+  });
+  return new Uint8Array(buffer);
+}
+
+function encodePackage(bytes) {
   const chunks = [];
   // Multiple of three so interior chunks do not have Base64 padding.
   for (let i = 0; i < bytes.length; i += 12288) chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 12288))));
@@ -260,36 +340,17 @@ function provenance(uri, revision) {
 }
 
 function releaseUpload(view, active, current, status, revisionCounter) {
-  action(view, 'Submit release candidate', [packageField, ['Release version', 'text', true],
-    ...provenanceFields, ['Changelog', 'textarea']], async ([file, version, uri, revision, changelog], {showError}) => {
-    if (!current() || active.writing) return;
-    active.writing = true;
-    status.textContent = 'Submitting package…';
-    let started = false;
-    try {
-      const package_b64 = await encodePackage(file);
-      if (!current()) return;
-      started = true;
-      const result = await rpc(active, 'submit', { package_b64, version, changelog, ...provenance(uri, revision) });
-      if (current()) {
-        const refresh = navigate('catalog');
-        const nextView = revisionCounter();
-        await refresh;
-        if (session === active && nextView === revisionCounter()) {
-          status.textContent = `${result.name} ${result.version} submitted for review. Select Include unreviewed to find it.`;
-        }
-      }
-    } catch (error) {
-      if (current()) {
-        status.textContent = '';
-        if (!started || error instanceof RpcRejection) {
-          showError(`Release candidate was not submitted: ${error.message}`);
-        } else {
-          showError(`Could not confirm submission for version ${version}. Check the catalog with Include unreviewed before retrying.`);
-        }
-      }
-    } finally { active.writing = false; }
-  }, 'primary', {errorId: 'release-upload-error'});
+  packageAction(view, 'Submit release candidate', [['Release version', 'text', true], packageField,
+    ['Changelog', 'textarea'], ...provenanceFields], {
+    active, current, status, method: 'submit',
+    metadata: ([version, , changelog, uri, revision]) => ({version, changelog, ...provenance(uri, revision)}),
+    async refresh(message) {
+      const refresh = navigate('catalog');
+      const nextView = revisionCounter();
+      await refresh;
+      if (session === active && nextView === revisionCounter()) status.textContent = message;
+    },
+  });
 }
 
 async function downloadBundle(active, current, method, params, filename, status) {
@@ -605,7 +666,17 @@ async function trackedLibrary(view, status, active, current) {
     archive.disabled = expected.disabled = save.disabled = busy;
     list.querySelectorAll('button').forEach(control => { control.disabled = busy; });
   };
-  view.append(el('p', 'Save a new version without publishing it. Submit an exact revision for global review.'), editor, list);
+  const recovery = el('div');
+  const capture = el('details');
+  const captureHelp = el('a', 'Set up or recover automatic sync');
+  captureHelp.href = 'https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/automatic-skill-sync.md';
+  capture.append(
+    el('summary', 'Check automatic capture or backups'),
+    el('p', 'Check the sync plugin in the selected Hermes or OpenClaw profile when a local edit is missing here. Automatic review follows that profile’s version policy.'),
+    el('p', 'Check Hermes archives on the agent host under the separate Skillstore backup plugin.'),
+    captureHelp,
+  );
+  view.append(el('p', 'These revisions are saved in the private registry library. You can submit a specific revision for independent review.'), capture, editor, recovery, list);
   editor.append(save);
   const load = async () => {
     const version = ++generation;
@@ -621,12 +692,14 @@ async function trackedLibrary(view, status, active, current) {
             if (!owns() || save.disabled) return;
             const version = ++historyVersion;
             const visible = () => owns() && version === historyVersion;
+            let head, resumedNote = false;
             history.replaceChildren();
             await trackedPages({ active, current: visible, target: history, status, method: 'tracked_history',
               params: { ...scope, name: item.name }, cursor: row => ({ before_revision: row.revision }),
               label: 'Load older revisions', empty: 'No revisions found.',
               onPage: (rows, first) => {
                 if (first && rows.length && owns()) {
+                  head = rows[0];
                   item.revision = rows[0].revision;
                   headLabel.textContent = `Revision ${item.revision}`;
                 }
@@ -635,16 +708,13 @@ async function trackedLibrary(view, status, active, current) {
                 row.append(el('h4', `Revision ${r.revision}`), el('p', `Saved by ${r.saved_by} · ${r.saved_at}`),
                   button('Download revision', () => downloadBundle(active, visible, 'tracked_package', spec,
                     `${r.name}-r${r.revision}.tar.gz`, status)));
-                action(row, 'Submit for global review', [['Global version', 'text', true]], async ([version]) => {
-                  if (!visible() || active.writing) return;
-                  active.writing = true;
-                  try {
-                    const result = await rpc(active, 'tracked_submit', { ...spec, version });
-                    if (visible()) status.textContent = `${r.name} ${version}: ${result.status}.`;
-                  } catch (error) { if (visible()) status.textContent = error.message; }
-                  finally { active.writing = false; }
-                });
+                trackedSubmit(row, active, visible, spec, r);
+                if (!resumedNote && head && r.revision < head.revision - 1 && r.digest === head.digest) {
+                  resumedNote = true;
+                  row.append(restoreGuidance(active, visible, status, scope, r, head));
+                }
                 if (r.revision < item.revision) {
+                  const expectedHead = item.revision;
                   action(row, `Restore revision ${r.revision} as new saved revision`, [], async () => {
                     if (!visible() || active.writing) return;
                     active.writing = true;
@@ -654,14 +724,17 @@ async function trackedLibrary(view, status, active, current) {
                       if (!visible()) return;
                       showHistory.disabled = false;
                       const result = await rpc(active, 'tracked_save', {
-                        ...scope, package_b64: bundle.package_b64, expected_revision: item.revision,
+                        ...scope, package_b64: bundle.package_b64, expected_revision: expectedHead,
                       });
                       if (!owns()) return;
+                      const confirmed = result.name === r.name && result.owner === r.owner && result.digest === r.digest
+                        && (result.revision === expectedHead || result.revision === expectedHead + 1);
+                      if (!confirmed) throw new Error('The restore result could not be verified. Refresh the library before retrying.');
                       const refresh = load();
                       const readbackGeneration = generation;
                       const readback = await refresh;
                       if (current() && generation === readbackGeneration) {
-                        const restored = result.revision === item.revision
+                        const restored = result.revision === expectedHead
                           ? `Revision ${r.revision} already matches current library content; no new revision was created.`
                           : `Restored revision ${r.revision} as revision ${result.revision}.`;
                         if (readback) status.textContent = restored;
@@ -669,9 +742,34 @@ async function trackedLibrary(view, status, active, current) {
                           status.textContent = `${restored} Library refresh failed; the displayed list may be stale.`;
                           offerRefreshRetry(`Library refreshed after restoring revision ${r.revision}.`);
                         }
+                        if (result.revision > expectedHead) {
+                          const currentRecovery = () => current() && generation === readbackGeneration;
+                          try {
+                            const latest = await rpc(active, 'tracked_history', { ...scope, name: r.name });
+                            if (!currentRecovery()) return;
+                            if (latest[0]?.owner !== result.owner || latest[0].revision !== result.revision ||
+                                latest[0].digest !== result.digest) {
+                              recovery.replaceChildren(el('p', 'The library head has changed. Open Show revisions to check its current state.'));
+                              return;
+                            }
+                            const guide = restoreGuidance(active, currentRecovery, status, scope, r, result, true);
+                            recovery.replaceChildren(guide);
+                            if (document.activeElement === document.body) guide.querySelector('summary').focus();
+                          } catch {
+                            if (currentRecovery()) recovery.replaceChildren(
+                              el('p', 'Could not verify the restored head. Open Show revisions before trying to resume local sync.'));
+                          }
+                        }
                       }
                     } catch (error) { if (visible()) status.textContent = error.message; }
                     finally { active.writing = false; showHistory.disabled = false; }
+                  }, 'primary', form => {
+                    const preview = el('div', null, 'restore-preview');
+                    preview.append(el('p', `This appends the archived contents of revision ${r.revision} if revision ${expectedHead} is still current.`),
+                      metadata([['Skill', r.name], ['Owner', r.owner], ['Restored digest', r.digest]]),
+                      el('p', 'The restore changes this private library. It leaves local files, other skills and the review queue as they are.'),
+                      el('p', 'If this skill is synced, stage the restored archive on the selected profile and explicitly resume sync there before further edits.'));
+                    form.prepend(preview);
                   });
                 }
                 return row;
@@ -716,7 +814,7 @@ async function trackedLibrary(view, status, active, current) {
     setEditorBusy(true);
     active.writing = true;
     try {
-      const package_b64 = await encodePackage(file);
+      const package_b64 = encodePackage(await readPackage(file));
       if (!current()) return;
       const result = await rpc(active, 'tracked_save', { ...scope, package_b64, expected_revision: base });
       if (current()) {
@@ -731,10 +829,163 @@ async function trackedLibrary(view, status, active, current) {
           offerRefreshRetry(`Library refreshed after saving ${result.name}, revision ${result.revision}.`);
         }
       }
-    } catch (error) { if (current()) status.textContent = error.message; }
+    } catch (error) {
+      if (current()) status.textContent = showPackageError(archive, file, error) ? '' : error.message;
+    }
     finally { active.writing = false; setEditorBusy(false); }
   });
   if (!await load() && current()) offerRefreshRetry('Library refreshed.');
+}
+
+function trackedSubmit(row, active, current, spec, saved) {
+  const label = 'Submit for global review';
+  const details = el('details'), form = el('form', null, 'action tracked-submit');
+  form.noValidate = true;
+  const version = field(form, 'Global version', 'text', true);
+  const validation = el('p', null, 'field-error');
+  validation.id = `tracked-version-error-${saved.name}-${saved.revision}`;
+  validation.setAttribute('role', 'alert');
+  version.setAttribute('aria-describedby', validation.id);
+  form.append(validation);
+  const confirm = field(form, 'Confirm this registry change', 'checkbox', true);
+  const submit = el('button', label, 'primary');
+  const receipt = el('p', null, 'tracked-submit-receipt');
+  receipt.setAttribute('role', 'status');
+  form.append(submit, receipt);
+  details.append(el('summary', label), form);
+  row.append(details);
+
+  let pendingScroll;
+  const stillAtSubmit = () => document.activeElement === submit && details.open
+    && (pendingScroll === undefined || Math.abs(window.scrollY - pendingScroll) <= 1);
+  const announce = (message, error = false) => {
+    const reveal = stillAtSubmit();
+    receipt.textContent = message;
+    receipt.classList.toggle('field-error', error);
+    if (!reveal) return;
+
+    const header = document.querySelector('.topbar');
+    const above = getComputedStyle(header).position === 'sticky' ? header.getBoundingClientRect().bottom : 0;
+    const focus = submit.getBoundingClientRect();
+    const result = receipt.getBoundingClientRect();
+    const padding = 8;
+    const maxScroll = focus.top - above - padding;
+    const revealResult = result.bottom + padding - window.innerHeight;
+    const scroll = Math.min(revealResult, maxScroll);
+    if (scroll > 0) window.scrollBy(0, scroll);
+    else if (maxScroll < 0) window.scrollBy(0, maxScroll);
+  };
+  const invalidVersion = (message) => {
+    const reveal = stillAtSubmit() || document.activeElement === version;
+    receipt.textContent = '';
+    validation.textContent = message;
+    version.setAttribute('aria-invalid', 'true');
+    if (reveal) version.focus();
+  };
+  version.addEventListener('input', () => {
+    version.removeAttribute('aria-invalid');
+    validation.textContent = '';
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!current() || submit.hasAttribute('aria-disabled')) return;
+    pendingScroll = undefined;
+    const submittedVersion = version.value.trim();
+    receipt.textContent = '';
+    if (!submittedVersion) {
+      invalidVersion('Enter a global version such as 1.2.0.');
+      return;
+    }
+    if (!confirm.checked) {
+      announce('Confirm this registry change to submit the revision.', true);
+      return;
+    }
+    if (active.writing) {
+      announce('Wait for the current registry change to finish.', true);
+      return;
+    }
+    version.removeAttribute('aria-invalid');
+    validation.textContent = '';
+    active.writing = true;
+    confirm.checked = false;
+    submit.setAttribute('aria-disabled', 'true');
+    version.readOnly = true;
+    const attempted = `Revision ${spec.revision}, version ${submittedVersion}`;
+    const uncertain = `${attempted}: submission could not be confirmed. Ask a reviewer to check this revision and version. An exact retry uses the same ticket if it was received.`;
+    announce(`${attempted}: submitting for review…`);
+    pendingScroll = window.scrollY;
+    try {
+      const result = await rpc(active, 'tracked_submit', { ...spec, version: submittedVersion });
+      if (!current()) return;
+      if (result?.owner !== saved.owner || result.name !== spec.name || result.revision !== spec.revision
+          || result.version !== submittedVersion || result.digest !== saved.digest) {
+        announce(uncertain, true);
+      } else if (result.status === 'pending') {
+        announce(`${attempted}: pending independent review.`);
+      } else if (result.status === 'reviewed') {
+        announce(`${attempted}: approved and published. Check Global catalog for current availability.`);
+      } else if (result.status === 'rejected') {
+        announce(`${attempted}: rejected by a reviewer.`);
+      } else {
+        announce(uncertain, true);
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error instanceof RegistryRejection && error.code === 'usage_error') {
+        invalidVersion(error.message);
+      } else if (error instanceof RegistryRejection || error instanceof PackageInputError) {
+        announce(`${attempted}: ${error.message}`, true);
+      } else {
+        announce(uncertain, true);
+      }
+    } finally {
+      active.writing = false;
+      submit.removeAttribute('aria-disabled');
+      version.readOnly = false;
+      confirm.checked = false;
+    }
+  });
+}
+
+function restoreGuidance(active, current, status, scope, source, head, open = false) {
+  const details = el('details', null, 'restore-guidance');
+  const title = el('summary', `Resume local sync for ${head.name}`);
+  const block = el('div');
+  const selection = {
+    name: head.name, previous_revision: head.revision - 1, source_revision: source.revision,
+    revision: head.revision, digest: head.digest,
+  };
+  const fieldset = el('label');
+  const pinned = el('textarea');
+  pinned.readOnly = true;
+  pinned.rows = 8;
+  pinned.value = JSON.stringify({ resume: selection }, null, 2);
+  pinned.addEventListener('focus', () => pinned.select());
+  fieldset.append(el('span', 'Resume request fields'), pinned);
+  const copied = el('p');
+  copied.setAttribute('role', 'status');
+  const copy = button('Copy resume fields', async () => {
+    try {
+      await navigator.clipboard.writeText(pinned.value);
+      if (current()) copied.textContent = 'Resume fields copied.';
+    } catch {
+      if (!current()) return;
+      pinned.focus();
+      copied.textContent = 'Resume fields selected. Copy them with your keyboard or browser menu.';
+    }
+  }, 'secondary');
+  block.append(
+    el('p', `Use the existing sync profile and private agent credentials for ${head.owner}. Keep a copy of your current local files and sync journal.`),
+    button('Download restored revision', () => downloadBundle(active, current, 'tracked_package',
+      { ...scope, name: head.name, revision: head.revision }, `${head.name}-r${head.revision}.tar.gz`, status), 'secondary'),
+    el('p', 'Verify and stage the archive in that profile’s enrolled skill directory. Add these fields to the local helper request with the profile’s existing settings. Keep the request file private.'),
+    fieldset, copy, copied,
+    pre('soulsteads-skillstore auto-sync < ./resume-request.json'),
+    el('p', 'With the portable helper, run the profile’s configured Python command with the same request file on stdin. Resume checks the exact local tree and registry head. It can resume a single restore after the last synced revision, with no unresolved saves or reviews.'),
+  );
+  details.open = open;
+  details.append(title, block);
+  return details;
 }
 
 async function trackedReview(view, status, active, current) {
@@ -759,6 +1010,115 @@ function metadata(rows) {
     list.append(el('dt', name), el('dd', value));
   }
   return list;
+}
+
+function readableInstructions(text) {
+  const reading = el('section', null, 'skill-instructions-reading');
+  reading.setAttribute('aria-label', 'Rendered skill instructions');
+  const lines = text.slice(0, 128 * 1024).split(/\r\n|\r|\n/);
+  const header = lines[0]?.trim() === '---';
+  const endOfHeader = header ? lines.findIndex((line, index) => index > 0 && line.trim() === '---') : -1;
+  if (header && endOfHeader === -1) {
+    reading.append(el('p', 'Open SKILL.md source for the complete text.'));
+    return reading;
+  }
+  const body = lines.slice(endOfHeader + 1, endOfHeader + 1001);
+  let paragraph = [], list, fence, code = [];
+  function flushParagraph() {
+    if (!paragraph.length) return;
+    reading.append(el('p', paragraph.join('\n')));
+    paragraph = [];
+  }
+  function flushCode() {
+    const block = el('pre');
+    block.append(el('code', code.join('\n')));
+    reading.append(block);
+    code = [];
+    fence = undefined;
+  }
+  for (const line of body) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+        flushCode();
+      } else {
+        code.push(line);
+      }
+      continue;
+    }
+    const heading = /^ {0,3}(#{1,6})\s+(.+)$/.exec(line);
+    const item = /^ {0,3}([-+*]|\d{1,9}[.)])\s+(.+)$/.exec(line);
+    if (!line.trim() || marker || heading || item) flushParagraph();
+    if (!item) list = undefined;
+    if (marker) {
+      fence = marker[1];
+    } else if (heading) {
+      const level = Math.min(6, 3 + heading[1].length);
+      reading.append(el(`h${level}`, heading[2]));
+    } else if (item) {
+      const type = /^\d/.test(item[1]) ? 'ol' : 'ul';
+      if (list?.localName !== type) {
+        list = el(type);
+        if (type === 'ol') list.start = parseInt(item[1], 10);
+        reading.append(list);
+      }
+      list.append(el('li', item[2]));
+    } else if (line.trim()) {
+      paragraph.push(line);
+    }
+  }
+  flushParagraph();
+  if (fence) flushCode();
+  if (!reading.childNodes.length) reading.append(el('p', 'No instructions in the package body.'));
+  if (text.length > 128 * 1024 || body.length < lines.length - endOfHeader - 1) {
+    reading.append(el('p', 'This reading view shows the beginning of the instructions. Open SKILL.md source for the complete text.'));
+  }
+  return reading;
+}
+
+function instructionDisclosure(active, current, method, params, identity) {
+  const details = el('details', null, 'skill-instructions');
+  const status = el('p');
+  const output = el('div');
+  const summary = el('summary', 'Read skill instructions');
+  status.setAttribute('role', 'status');
+  let loading = false, loaded = false;
+  async function load() {
+    if (!details.open || !current() || loading || loaded) return;
+    loading = true;
+    if (output.contains(document.activeElement)) summary.focus();
+    status.textContent = 'Loading skill instructions…';
+    output.replaceChildren();
+    try {
+      const reply = await rpc(active, method, params);
+      if (!current() || !details.open) return;
+      if (reply?.digest !== params.digest || typeof reply.text !== 'string' ||
+          Object.entries(identity).some(([key, value]) => reply[key] !== value)) {
+        throw new Error('The instructions did not match the selected package.');
+      }
+      const source = el('details');
+      source.append(el('summary', 'View SKILL.md source'));
+      source.addEventListener('toggle', () => {
+        if (source.open && current() && source.childElementCount === 1) {
+          const raw = pre(reply.text);
+          raw.setAttribute('aria-label', 'Exact SKILL.md source');
+          raw.tabIndex = 0;
+          source.append(raw);
+        }
+      });
+      output.append(readableInstructions(reply.text), source);
+      status.textContent = '';
+      loaded = true;
+    } catch (error) {
+      if (!current() || !details.open) return;
+      status.textContent = error.message || 'Could not load the skill instructions.';
+      const retry = button('Retry instructions', () => load(), 'secondary');
+      output.append(retry);
+    } finally { loading = false; }
+  }
+  details.append(summary, status, output);
+  details.addEventListener('toggle', () => { if (details.open) load(); });
+  return details;
 }
 
 async function openTrackedReview(item) {
@@ -811,7 +1171,9 @@ async function openTrackedReview(item) {
         ['Owner', context.submission.owner], ['Private revision', String(context.submission.revision)],
         ['Submitted by', context.submission.submitted_by], ['Submitted at', context.submission.submitted_at],
         ['Digest', context.package.digest],
-      ]), el('h3', 'Package manifest'), manifest,
+      ]), instructionDisclosure(active, current, 'tracked_review_instructions', { ...ref, digest: context.package.digest },
+        { id: item.id, name: item.name, version: item.version, revision: context.submission.revision }),
+      el('h3', 'Package manifest'), manifest,
       el('h3', 'Validation'), pre(context.package.validation));
     if (context.comparison) {
       view.append(el('h3', 'Current reviewed comparison'),
@@ -828,7 +1190,7 @@ async function openTrackedReview(item) {
       else if (!diff.changed) view.append(pre('No content changes.'));
     } else {
       view.append(el('h3', 'Current reviewed comparison'),
-        el('p', 'No reviewed global release exists for this skill. Download the immutable submitted package for a first-release review.'));
+        el('p', 'No reviewed global release exists for this skill.'));
     }
     view.append(button('Download submitted package', () => downloadBundle(active, current, 'tracked_review_package', ref,
       `${item.name}-${item.version}.tar.gz`, status), 'secondary'));
@@ -845,42 +1207,272 @@ async function openTrackedReview(item) {
   }
 }
 
-function action(parent, label, fields, execute, tone = 'primary', {errorId} = {}) {
+function action(parent, label, fields, execute, tone = 'primary', setup) {
   const details = el('details'), form = el('form', null, 'action');
   details.append(el('summary', label), form);
   const inputs = fields.map(spec => field(form, ...spec));
   const defaults = inputs.map(input => input.value);
-  for (const input of inputs) if (input.type === 'file') input.accept = '.tar.gz,.tgz';
+  const archive = inputs.find(input => input.type === 'file');
+  if (archive) archive.accept = '.tar.gz,.tgz';
   const confirm = field(form, 'Confirm this registry change', 'checkbox', true);
   const submit = el('button', label, tone);
-  let error;
-  if (errorId) {
-    error = el('p', null, 'action-error');
-    error.id = errorId;
-    error.role = 'alert';
-    error.tabIndex = -1;
-    error.hidden = true;
-    form.append(error);
-    submit.setAttribute('aria-describedby', errorId);
-    for (const input of inputs) if (input.type === 'file') input.setAttribute('aria-describedby', errorId);
-    form.addEventListener('change', () => { error.hidden = true; error.textContent = ''; });
-  }
-  const showError = text => {
-    error.textContent = text;
-    error.hidden = false;
-    if (document.activeElement === document.body || document.activeElement === submit) error.focus();
-  };
   form.append(submit); parent.append(details);
+  const read = () => inputs.map(input => input.type === 'file' ? input.files[0] : input.value.trim());
+  const update = setup?.(form, submit, read);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!confirm.checked || submit.disabled || !form.reportValidity()) return;
+    const submitted = read();
+    const upload = archive && {
+      input: archive,
+      file: archive.files[0],
+      matches: () => read().every((value, i) => value === submitted[i]),
+      mayMoveFocus: () => [submit, archive, document.body].includes(document.activeElement),
+    };
+    confirm.checked = false;
     submit.disabled = true;
-    if (error) { error.hidden = true; error.textContent = ''; }
-    try { await execute(inputs.map((input) => input.type === 'file' ? input.files[0] : input.value.trim()), {showError}); }
-    finally { confirm.checked = false; submit.disabled = false; }
+    try { await execute(submitted, upload); }
+    finally { submit.disabled = false; update?.(); }
   });
   return () => confirm.checked || inputs.some((input, i) =>
     input.type === 'file' ? input.files.length > 0 : input.value !== defaults[i]);
+}
+
+async function uploadReceiptLabel(bytes) {
+  if (!window.crypto?.subtle || !window.crypto.randomUUID) return;
+  const hash = await window.crypto.subtle.digest('SHA-256', bytes);
+  const archive = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  return {attempt: window.crypto.randomUUID(), archive};
+}
+
+function matchesUploadReceipt(result, request, method, requireLabel) {
+  const proposal = method === 'propose';
+  const source = proposal ? result?.source : result?.provenance?.source;
+  const actor = proposal ? result?.submitted_by : result?.provenance?.submitted_by;
+  const expected = request.source;
+  const label = source?.upload_receipt;
+  if (requireLabel || label) {
+    if (!expected?.upload_receipt || label?.attempt !== expected.upload_receipt.attempt ||
+        label?.archive !== expected.upload_receipt.archive) return false;
+  }
+  if (actor?.authenticated !== true || !actor.actor ||
+      !/^sha256:[0-9a-f]{64}$/.test(result?.digest) ||
+      source?.uri !== expected?.uri || source?.revision !== expected?.revision) return false;
+  if (proposal) return Boolean(result.id) && result.skill === request.skill &&
+    result.base_version === request.base_version && result.rationale === request.rationale;
+  return Boolean(result.name) && result.version === request.version && result.changelog === request.changelog &&
+    result.provenance.origin?.type === 'submission';
+}
+
+async function readUploadReceipt(active, method, request) {
+  if (!request.source?.upload_receipt) return;
+  let rows, lookup;
+  if (method === 'propose') {
+    const proposals = await rpc(active, 'list_proposals', {skill: request.skill});
+    rows = proposals.filter(row => row.skill === request.skill &&
+      row.base_version === request.base_version && row.rationale === request.rationale);
+    lookup = async row => {
+      const receipt = await rpc(active, 'proposal', {proposal_id: row.id});
+      return receipt.id === row.id && receipt.digest === row.digest ? receipt : null;
+    };
+  } else {
+    const skills = await rpc(active, 'list_skills', {include_unreviewed: true});
+    rows = skills.filter(row => row.versions.some(release => release.version === request.version));
+    lookup = async row => {
+      const receipt = await rpc(active, 'release', {name: row.name, version: request.version});
+      return receipt.name === row.name ? receipt : null;
+    };
+  }
+  let match;
+  for (let i = 0; i < rows.length; i += 8) {
+    const receipts = await Promise.all(rows.slice(i, i + 8).map(lookup));
+    for (const receipt of receipts.filter(record => matchesUploadReceipt(record, request, method, true))) {
+      if (match) return;
+      match = receipt;
+    }
+  }
+  return match;
+}
+
+function packageAction(parent, label, fields, {active, current, status, method, name, metadata, refresh}) {
+  const scopeFor = request => `${method}:${name ?? request.version}`;
+  const notify = () => active.updateUploadForm[method]?.();
+  const resultMessage = result => method === 'propose'
+    ? `Proposal ${result.id} submitted for review. Open Proposals to follow it.`
+    : `${result.name} ${result.version} submitted for review. Select Include unreviewed to find it.`;
+  const uncertain = 'The registry may have received the earlier submission. Check submission status before retrying.';
+  const manual = 'Ask a registry operator to verify the earlier submission before trying again. If you reconnect or reload, make that check before resubmitting.';
+  let submitting = false, ownAttempt, ownDraft, reconciledDraft, focusCheck, reportRejection;
+  const hasDraft = action(parent, label, fields, async (values, draft) => {
+    const request = metadata(values);
+    const scope = scopeFor(request);
+    if (!current() || active.writing || active.uncertainUploads.has(scope)) return;
+    active.writing = submitting = true;
+    reportRejection();
+    if (name) $('close').disabled = true;
+    status.textContent = 'Submitting package…';
+    let attempt;
+    try {
+      const bytes = await readPackage(draft.file);
+      const signature = JSON.stringify(request);
+      const receiptLabel = await uploadReceiptLabel(bytes).catch(() => undefined);
+      if (!current()) return;
+      const recovered = active.reconciledUploads.get(scope)?.find(entry =>
+        entry.signature === signature && entry.archive === receiptLabel?.archive);
+      if (recovered) {
+        reconciledDraft = draft;
+        status.textContent = `Already in the registry. ${recovered.message}`;
+        return;
+      }
+      if (receiptLabel) request.source = {...request.source, upload_receipt: receiptLabel};
+      const package_b64 = encodePackage(bytes);
+      attempt = {request, signature, archive: receiptLabel?.archive, warning: uncertain};
+      const result = await rpc(active, method, {...request, package_b64});
+      if (!matchesUploadReceipt(result, request, method, false)) throw new Error('Missing submission receipt.');
+      attempt = undefined;
+      if (!current()) return;
+      const message = resultMessage(result);
+      if (draft.matches()) await refresh(message);
+      else status.textContent = `Earlier draft: ${message}`;
+    } catch (error) {
+      if (error instanceof PackageInputError) {
+        if (current() && showPackageError(draft.input, draft.file, error, draft.mayMoveFocus)) status.textContent = '';
+      } else if (attempt && !(error instanceof RegistryRejection)) {
+        ownAttempt = attempt;
+        ownDraft = draft;
+        active.uncertainUploads.set(scope, attempt);
+        if (current()) status.textContent = '';
+      } else if (current() && attempt && draft.matches()) {
+        const subject = method === 'submit' ? 'Release candidate' : 'Proposal';
+        status.textContent = '';
+        reportRejection(`${subject} was not submitted: ${error.message}`, draft);
+      } else if (current()) {
+        status.textContent = draft.matches() ? error.message : `Earlier draft: ${error.message}`;
+      }
+    } finally {
+      active.writing = submitting = false;
+      if (name) $('close').disabled = false;
+      notify();
+      if (attempt && active.uncertainUploads.get(scope) === attempt && current() &&
+          document.activeElement === document.body) focusCheck();
+    }
+  }, 'primary', (form, submit, read) => {
+    const selectedScope = () => scopeFor(metadata(read()));
+    const toCheck = () => {
+      const scope = selectedScope();
+      if (active.uncertainUploads.has(scope)) return scope;
+      if (method === 'submit') return [...active.uncertainUploads.keys()].find(key => key.startsWith('submit:'));
+    };
+    const rejection = el('p', null, 'action-error');
+    rejection.setAttribute('role', 'alert');
+    rejection.tabIndex = -1;
+    rejection.hidden = true;
+    reportRejection = (message, draft) => {
+      rejection.textContent = message ?? '';
+      rejection.hidden = !message;
+      if (message && draft.mayMoveFocus()) rejection.focus();
+    };
+    const recovery = el('p', null, 'upload-status');
+    recovery.setAttribute('role', 'status');
+    let checking = false, checkedMessage = '';
+    const check = button('Check submission status', async () => {
+      const scope = toCheck();
+      const attempt = active.uncertainUploads.get(scope);
+      if (!attempt || !current()) return;
+      const previousStatus = status.textContent;
+      checking = true;
+      check.disabled = true;
+      recovery.textContent = 'Checking the registry…';
+      try {
+        const receipt = await readUploadReceipt(active, method, attempt.request);
+        if (session !== active || active.uncertainUploads.get(scope) !== attempt) return;
+        if (!receipt) {
+          attempt.warning = `The registry has no confirmed receipt for the earlier submission. It may still finish. ${manual}`;
+          return;
+        }
+        const message = resultMessage(receipt);
+        const recovered = active.reconciledUploads.get(scope) ?? [];
+        recovered.push({signature: attempt.signature, archive: attempt.archive, message});
+        active.reconciledUploads.set(scope, recovered);
+        active.uncertainUploads.delete(scope);
+        if (attempt === ownAttempt) reconciledDraft = ownDraft;
+        if (current()) {
+          const confirmed = `Earlier draft confirmed in the registry. ${message}`;
+          if (status.textContent === previousStatus && !submitting) {
+            status.textContent = confirmed;
+            if (document.activeElement === check) {
+              status.tabIndex = -1;
+              status.focus();
+            }
+          } else {
+            checkedMessage = confirmed;
+            if (document.activeElement === check) {
+              recovery.tabIndex = -1;
+              recovery.focus();
+            }
+          }
+        }
+      } catch {
+        if (active.uncertainUploads.get(scope) === attempt) attempt.warning = `Could not check the registry. Check again when it is available. ${manual}`;
+      } finally {
+        checking = false;
+        check.disabled = false;
+        notify();
+      }
+    });
+    focusCheck = () => { if (!check.hidden) check.focus(); };
+    form.append(rejection, recovery, check);
+    const update = () => {
+      if (!current()) return;
+      const attempt = active.uncertainUploads.get(toCheck());
+      submit.disabled = submitting || active.uncertainUploads.has(selectedScope()) || Boolean(reconciledDraft?.matches());
+      if (!checking) {
+        const warning = attempt ? `${attempt.request.version ? `Release ${attempt.request.version}. ` : ''}${attempt.warning}` : checkedMessage;
+        if (recovery.textContent !== warning) recovery.textContent = warning;
+      }
+      check.hidden = !attempt;
+    };
+    form.addEventListener('input', () => {
+      reportRejection();
+      update();
+    });
+    active.updateUploadForm[method] = update;
+    update();
+    return update;
+  });
+  return () => active.uncertainUploads.has(scopeFor({})) ? 'uncertain' : hasDraft() && !reconciledDraft?.matches();
+}
+
+function selectableCommand(label, text) {
+  const row = el('div', null, 'release-command'), command = pre(text);
+  command.tabIndex = 0;
+  row.append(button(`Select ${label} command`, () => {
+    command.focus();
+    const range = document.createRange();
+    range.selectNodeContents(command);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }), command);
+  return row;
+}
+
+function releaseUpdateHelp(name, version) {
+  const shellQuote = value => `'${value.replaceAll("'", "'\"'\"'")}'`;
+  const skill = shellQuote(name);
+  const help = el('details');
+  const preview = selectableCommand('preview',
+    `soulsteads-skillstore --store "$SKILLSTORE_STORE" preview ${skill} --version ${shellQuote(version)} --target "$SKILLS_DIR"`);
+  help.append(el('summary', 'Preview installation and recovery'),
+    preview,
+    el('p', 'On the installation host, set SKILLSTORE_STORE to the registry URL or directory and SKILLS_DIR to the managed skill directory. For an authenticated registry, set SKILLSTORE_TOKEN to a catalog read token.'),
+    el('p', 'Preview shows which files would be added, changed or removed. Record the current version before updating. Stop skill consumers and protect local edits first.'),
+    selectableCommand('rollback', `soulsteads-skillstore rollback ${skill} "$PREVIOUS_VERSION" --target "$SKILLS_DIR"`),
+    el('p', 'Restore the previous version offline from its retained snapshot. Set PREVIOUS_VERSION to the version you recorded and use the same target.'));
+  help.addEventListener('toggle', () => {
+    if (help.open) preview.scrollIntoView({ block: 'nearest' });
+  });
+  return help;
 }
 
 async function openDetail(catalog, item, targetVersion = null) {
@@ -896,23 +1488,24 @@ async function openDetail(catalog, item, targetVersion = null) {
     try { const data = await rpc(active, method, params); if (current() && latest()) output.replaceChildren(pre(data?.diff ?? data)); }
     catch (error) { if (current() && latest()) output.replaceChildren(el('p', error.message)); }
   };
-  const change = async (method, params, success = () => 'Registry updated.') => {
+  const refreshDetail = async (message, options) => {
+    dialog.close();
+    const refresh = navigate(section, options);
+    const nextView = revision;
+    await refresh;
+    if (session === active && nextView === revision) $('status').textContent = message;
+  };
+  const change = async (method, params) => {
     if (!current() || active.writing) return;
     active.writing = true;
     status.textContent = 'Applying change…';
     $('close').disabled = true;
     try {
-      const input = typeof params === 'function' ? await params() : params;
-      if (!current()) return;
-      const result = await rpc(active, method, input);
-      if (current()) {
-        dialog.close();
-        const refresh = navigate(section, {focusProposal: method === 'decide_proposal' ? id : undefined});
-        const nextView = revision;
-        await refresh;
-        if (session === active && nextView === revision) $('status').textContent = success(result);
-      }
-    } catch (error) { if (current()) status.textContent = error.message; }
+      await rpc(active, method, params);
+      if (current()) await refreshDetail('Registry updated.', {focusProposal: method === 'decide_proposal' ? id : undefined});
+    } catch (error) {
+      if (current()) status.textContent = error.message;
+    }
     finally { active.writing = false; $('close').disabled = false; }
   };
   try {
@@ -937,13 +1530,15 @@ async function openDetail(catalog, item, targetVersion = null) {
       const bases = skill.versions.filter(release => ['reviewed', 'withdrawn'].includes(release.status));
       if (bases.length) {
         const reviewed = skill.latest_reviewed || bases[0].version;
-        hasProposalDraft = action(view, 'Propose an improvement', [
+        hasProposalDraft = packageAction(view, 'Propose an improvement', [
           ['Base release', 'select', true, bases.map(base => [base.version, `${base.version} · ${base.status}`]), reviewed],
           packageField, ['Rationale', 'textarea', true], ...provenanceFields,
-        ], ([base_version, file, rationale, uri, sourceRevision]) => change('propose', async () => ({
-          skill: name, package_b64: await encodePackage(file), rationale,
-          base_version, ...provenance(uri, sourceRevision),
-        }), proposal => `Proposal ${proposal.id} submitted for review. Open Proposals to follow it.`));
+        ], {
+          active, current, status, name, method: 'propose', refresh: refreshDetail,
+          metadata: ([base_version, , rationale, uri, sourceRevision]) => ({
+            skill: name, rationale, base_version, ...provenance(uri, sourceRevision),
+          }),
+        });
       }
       for (const release of skill.versions) {
         const { version, status } = release;
@@ -963,6 +1558,10 @@ async function openDetail(catalog, item, targetVersion = null) {
         if (skill.latest_reviewed && version !== skill.latest_reviewed) row.append(button('Compare to latest reviewed', () =>
           inspectRow('diff', { name, from_version: skill.latest_reviewed, to_version: version })));
         row.append(output);
+        if (status === 'reviewed') {
+          row.append(instructionDisclosure(active, current, 'skill_instructions', { name, version, digest: release.digest },
+            { name, version }), releaseUpdateHelp(name, version));
+        }
         if (status === 'pending' && !active.tracked.review) {
           row.append(el('p', 'Read-only: only reviewers can decide this release.'));
         }

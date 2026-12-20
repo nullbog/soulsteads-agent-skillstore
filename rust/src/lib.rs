@@ -15,6 +15,10 @@ pub mod access_tokens;
 pub mod audit;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod audit_log;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod auto_sync;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod bootstrap_hermes;
 pub mod catalog;
 pub mod diff;
 mod frontmatter;

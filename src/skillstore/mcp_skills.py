@@ -4,6 +4,7 @@ import base64
 import json
 import mimetypes
 import re
+from posixpath import splitext
 from urllib.parse import quote
 
 import yaml
@@ -19,6 +20,7 @@ PAGE_SIZE = 8
 RESOURCE_RELEASES_PER_PAGE = 4
 MAX_ENTRY_BYTES = 256 * 1024
 MAX_SKILL_BYTES = 16 * 1024 * 1024
+_PORTABLE_MIME_TYPES = {'.aac': 'audio/aac', '.srt': 'text/plain'}
 
 
 class _CoreFrontmatterLoader(yaml.SafeLoader):
@@ -114,6 +116,12 @@ def _page(store, params):
 def _mime_type(path):
     if path.lower().endswith('.md'):
         return 'text/markdown'
+    stem, extension = splitext(path)
+    if extension in ('.gz', '.bz2', '.xz', '.br', '.Z'):
+        _, extension = splitext(stem)
+    portable_type = _PORTABLE_MIME_TYPES.get(extension.lower())
+    if portable_type is not None:
+        return portable_type
     return mimetypes.guess_type(path)[0] or 'application/octet-stream'
 
 

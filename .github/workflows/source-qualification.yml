@@ -51,6 +51,7 @@ jobs:
             tests/test_service.py \
             tests/test_targets.py \
             tests/test_tracking.py \
+            tests/test_agent_sync.py \
             tests/test_hermes_plugin.py \
             tests/test_hermes_automatic_backup.py \
             tests/test_skill_backup.py \

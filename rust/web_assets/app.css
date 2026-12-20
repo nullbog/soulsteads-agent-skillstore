@@ -19,7 +19,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; background: var(--ss-canvas); color: var(--ss-ink); }
+body { margin: 0; background: var(--ss-canvas); color: var(--ss-ink); container: registry-page / inline-size; }
 .skip-link {
   position: absolute;
   z-index: 2;
@@ -209,6 +209,13 @@ summary { cursor: pointer; font-weight: 700; color: var(--ss-primary-hover); }
 .action-error { color: var(--ss-danger, #991b1b); font-weight: 600; }
 .action-error:focus { outline: 3px solid currentColor; outline-offset: 3px; }
 .action { border-left: 3px solid var(--ss-border); padding-left: .8rem; }
+.tracked-submit [aria-disabled=true] { opacity: .65; cursor: wait; }
+.tracked-submit-receipt { margin: .35rem 0 .65rem; overflow-wrap: anywhere; }
+.tracked-submit-receipt:empty, .tracked-submit .field-error:empty { margin: 0; }
+.upload-status { overflow-wrap: anywhere; }
+.upload-status:empty { margin: 0; }
+.field-error { color: var(--ss-danger); font-weight: 650; margin: .25rem 0 .65rem; overflow-wrap: anywhere; }
+input[aria-invalid=true] { border-color: var(--ss-danger); }
 pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -218,6 +225,24 @@ pre {
   border-radius: .5rem;
   max-height: 24rem;
   overflow: auto;
+}
+.release-command { margin: .25rem 0 .75rem; scroll-margin-block: .5rem; }
+.skill-instructions { margin-block: .85rem; }
+.skill-instructions [role=status]:empty { margin: 0; }
+.skill-instructions-reading {
+  min-inline-size: 0;
+  max-inline-size: 72ch;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+.skill-instructions-reading h4, .skill-instructions-reading h5, .skill-instructions-reading h6 {
+  margin: .85rem 0 .35rem;
+}
+.skill-instructions-reading p { white-space: pre-line; }
+.skill-instructions-reading ol, .skill-instructions-reading ul { padding-inline-start: 1.5rem; }
+.release-command pre {
+  margin: 0;
+  padding: .45rem .6rem;
 }
 .admin-intro { display: grid; gap: .5rem; margin-bottom: 1rem; border-top: 3px solid var(--ss-action); }
 .admin-intro p:last-child { color: var(--ss-muted); margin: 0; }
@@ -340,4 +365,12 @@ pre {
   line-height: 1.35;
   letter-spacing: .12em;
   text-transform: uppercase;
+}
+
+@container registry-page (max-width: 22rem) {
+  .topbar, #tabs { position: static; }
+  .workspace { scroll-margin-top: .5rem; }
+  .card:has(.tracked-submit), .release:has(.tracked-submit) { padding-inline: min(.75rem, 3cqi); }
+  .tracked-submit { padding-inline-start: min(.8rem, 3cqi); }
+  .tracked-submit button { max-inline-size: 100%; }
 }

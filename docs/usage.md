@@ -129,7 +129,9 @@ the normal CLI and private files, not `Environment=` values in the unit.
 Open the registry's HTTPS root URL and enter a Skillstore access token.
 
 - **Global catalog:** Search skills, inspect and compare releases, or download
-  a version. Submit a `.tar.gz` candidate for review. From a skill with a
+  a version. Open **Read skill instructions** on a reviewed release for the
+  reading view or **View SKILL.md source** for the exact source. Submit a
+  `.tar.gz` candidate for review. From a skill with a
   reviewed release, select a base version and propose an improvement. Source
   metadata is recorded in the registry: do not enter credentials in a source URI.
 - **Proposals:** Inspect the submitted change. An authorized reviewer can accept
@@ -139,14 +141,30 @@ Open the registry's HTTPS root URL and enter a Skillstore access token.
   operator can select an agent library. Save a package as a new private revision,
   inspect or download older revisions, restore an older revision as a new one,
   or submit a specific revision for review.
-- **Skill review:** An authorized human reviewer can download and decide the
-  submitted snapshot, without access to the agent's other private revisions.
+- **Skill review:** An authorized human reviewer can read, download, and
+  decide the submitted snapshot, including a first submission. The
+  instruction view reads the exact pinned package. The agent's other
+  private revisions stay outside this view.
 - **Administration:** Reviewers can work through pending catalog releases, open
   proposals, and submitted agent revisions in one queue. Use **Load more agent
   submissions** to continue through the queue. Search and counts cover only
   loaded agent submissions until the last page. Reviewers can also verify
   registry integrity and filter audit entries by subject (up to 100 per request).
 - **Activity** and **Registry:** Inspect recent events and verify registry integrity.
+
+The instruction reading view formats headings, lists, and code blocks. It
+treats HTML and links as literal text. Supporting files are available from
+the existing package download.
+
+If a release or proposal submission loses its response, keep the page open and
+select **Check submission status**. A confirmed receipt identifies the release
+or proposal already in the registry. If the check cannot confirm it, ask a
+registry operator to verify the earlier submission before retrying. Share the
+skill, release or base version, and when you submitted the package. A missing
+receipt can mean the write is still in progress. The browser keeps the retry
+hold for this connection, so check with the registry before resubmitting after
+a reload or reconnect. The browser can include a non-secret upload receipt in
+that submission's source metadata to find the exact record during recovery.
 
 The server enforces the same permissions as the CLI. Submission does not confer
 review rights. Each review decision requires explicit confirmation, and the
@@ -217,6 +235,9 @@ The catalog lists the latest reviewed release of each eligible skill. Its
 bound to that version; a still-reviewed older version can be read by its URI.
 The paginated `resources/list` includes every file of each eligible reviewed
 version, while `skills/list` shows the latest reviewed release of each skill.
+Both Python and Rust report AAC audio as `audio/aac` and SRT captions as
+`text/plain` in resource listings and reads. Compressed files retain their
+stored bytes.
 Clients receive a complete per-file SHA-256 manifest and fetch only the files
 they need. Pending and withdrawn packages are not served. Access is checked on
 every request. Only enable this on a registry where clients may read every
@@ -486,6 +507,17 @@ The central registry keeps the private library under `agent-library/`. Include
 it in a private, consistent registry backup, with the registry quiesced or
 using SQLite's backup API for the database. Don't copy a running SQLite file
 alone or distribute the private library with catalog exports.
+
+## Back up an existing Hermes profile to a private registry
+
+Use the [initial Hermes backup connector](initial-hermes-backup.md) to preview
+an approved profile and save selected skills as private revision 1. It keeps
+existing history intact and does not enable ongoing synchronization.
+
+## Automatically save skill changes
+
+Enable private revision saves and optional pending review for enrolled Hermes
+or OpenClaw skills in the [Skillstore Sync plugin guide](automatic-skill-sync.md).
 
 ## Track skills from Git
 

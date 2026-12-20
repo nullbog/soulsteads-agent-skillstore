@@ -145,6 +145,7 @@ def parser():
         if command == 'decide':
             q.add_argument('decision', choices=('approve', 'reject'))
             q.add_argument('--note', default='')
+    tracked.add_parser("bootstrap-hermes", help="one-shot preview, confirm, or readback on stdin")
     q=s.add_parser("revoke"); q.add_argument("name")
     q=s.add_parser("serve"); q.add_argument("--host", default="127.0.0.1"); q.add_argument("--port", type=int, default=8765); q.add_argument("--private-read", action="store_true")
     q = s.add_parser("service", help="render or install a listener service definition")
@@ -315,7 +316,15 @@ def execute_tracked(store, args):
 
 def main():
     try:
-        result=execute(parser().parse_args())
+        argv = sys.argv[1:]
+        if argv[:2] == ["tracked", "bootstrap-hermes"]:
+            from .bootstrap_hermes import main as bootstrap
+            return bootstrap(argv)
+        arguments = parser().parse_args()
+        if arguments.command == "tracked" and arguments.tracked_command == "bootstrap-hermes":
+            from .bootstrap_hermes import main as bootstrap
+            return bootstrap(argv)
+        result=execute(arguments)
         if result is not None: print(json.dumps(result,indent=2))
     except SkillstoreError as exc:
         print(json.dumps(exc.to_dict()),file=sys.stderr);return exc.exit_code

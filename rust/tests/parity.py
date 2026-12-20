@@ -157,9 +157,11 @@ def native_transports_parity(driver: Path) -> None:
                 with urllib.request.urlopen(url + "/v1/health", timeout=5) as response:
                     assert response.headers["Cache-Control"] == "no-store"
                     assert json.load(response)["store_id"] == local.config()["store_id"]
-                with urllib.request.urlopen(url + "/ui/app.js", timeout=5) as response:
-                    assert response.headers["X-Content-Type-Options"] == "nosniff"
-                    assert response.read() == (ROOT / "src/skillstore/web_assets/app.js").read_bytes()
+                for route, name in (("/", "index.html"), ("/ui/app.css", "app.css"),
+                                    ("/ui/app.js", "app.js"), ("/ui/favicon.svg", "favicon.svg")):
+                    with urllib.request.urlopen(url + route, timeout=5) as response:
+                        assert response.headers["X-Content-Type-Options"] == "nosniff"
+                        assert response.read() == (ROOT / "src/skillstore/web_assets" / name).read_bytes(), name
 
                 def denied(op):
                     try:
@@ -448,6 +450,101 @@ def private_listener_parity(driver: Path) -> None:
         assert json.loads(call(cli, "--store", str(root), "search", "--", "--help")) == []
 
 
+def private_registry_tls_parity(cli: Path) -> None:
+    import shutil
+    import ssl
+    from threading import Thread
+    from unittest.mock import patch
+    from skillstore.errors import SkillstoreError
+    from skillstore.remote import RemoteStore
+    from skillstore.server import add_token, make_server, revoke_tokens
+
+    openssl = shutil.which("openssl")
+    assert openssl, "loopback HTTPS qualification requires openssl"
+    with tempfile.TemporaryDirectory(prefix="skillstore-registry-tls-parity-") as folder:
+        root = Path(folder).resolve()
+        ca, ca_key = root / "ca.pem", root / "ca-key.pem"
+        cert, key = root / "registry.pem", root / "registry-key.pem"
+        config = root / "openssl.cnf"
+        config.write_text("[req]\nprompt=no\ndistinguished_name=dn\n[dn]\nCN=localhost\n"
+                          "[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n"
+                          "[server]\nbasicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\n"
+                          "keyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n")
+
+        def certificate(*args):
+            subprocess.run([openssl, *args], check=True, capture_output=True, timeout=15)
+
+        # Distinct subjects keep the leaf from appearing self-issued on toolchains
+        # that omit key identifiers by default.
+        certificate("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-config", str(config), "-subj", "/CN=Skillstore parity CA", "-extensions", "ca",
+                    "-keyout", str(ca_key), "-out", str(ca))
+        request = root / "registry.csr"
+        certificate("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", str(config),
+                    "-keyout", str(key), "-out", str(request))
+        certificate("x509", "-req", "-in", str(request), "-CA", str(ca), "-CAkey", str(ca_key),
+                    "-set_serial", "2", "-out", str(cert), "-days", "1", "-extfile", str(config), "-extensions", "server")
+        store = LocalStore.init(root / "registry", ["reviewer"])
+        token = add_token(store.root, "tls-agent", "agent")
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        requests = []
+        with make_server(str(store.root), quiet=True, require_token_for_read=True) as server:
+            handler = server.RequestHandlerClass
+            post = handler.do_POST
+
+            def receive(request):
+                requests.append(request.path)
+                post(request)
+
+            with patch.object(handler, "do_POST", receive):
+                server.socket = tls.wrap_socket(server.socket, server_side=True)
+                worker = Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                port = server.server_port
+                try:
+                    def search(host, ca):
+                        env = dict(os.environ, SKILLSTORE_TOKEN=token)
+                        env.pop("SSL_CERT_FILE", None)
+                        if ca is not None:
+                            env["SSL_CERT_FILE"] = str(ca)
+                        return subprocess.run([str(cli), "--store", f"https://{host}:{port}", "search"],
+                                              env=env, capture_output=True, text=True, timeout=15)
+
+                    keylog = root / "must-not-log-tls-keys"
+                    with patch.dict(os.environ, {"SSL_CERT_FILE": str(ca), "no_proxy": "*",
+                                                 "SSLKEYLOGFILE": str(keylog)}):
+                        mismatched = RemoteStore(f"https://localhost:{port}", token)
+                        try:
+                            mismatched.list_skills()
+                        except SkillstoreError:
+                            pass
+                        else:
+                            raise AssertionError("Python accepted a hostname missing from the certificate SAN")
+                        assert not requests
+                        assert RemoteStore(f"https://127.0.0.1:{port}", token).list_skills() == []
+                        assert not keylog.exists()
+                    trusted = search("127.0.0.1", ca)
+                    assert trusted.returncode == 0, trusted.returncode
+                    assert json.loads(trusted.stdout) == []
+                    assert requests == ["/v1/rpc", "/v1/rpc"]
+                    invalid = root / "invalid.pem"
+                    invalid.write_text("invalid PEM file\n")
+                    for host, trust in (("127.0.0.1", None), ("localhost", ca),
+                                        ("127.0.0.1", invalid), ("127.0.0.1", ca.name)):
+                        refused = search(host, trust)
+                        assert refused.returncode and not refused.stdout
+                        assert token not in refused.stderr
+                        assert requests == ["/v1/rpc", "/v1/rpc"]
+                    assert revoke_tokens(store.root, "tls-agent") == 1
+                    revoked = search("127.0.0.1", ca)
+                    assert revoked.returncode == 6 and not revoked.stdout
+                    assert token not in revoked.stderr and requests == ["/v1/rpc"] * 3
+                finally:
+                    server.shutdown()
+                    worker.join(timeout=5)
+
+
 def native_backup_parity(driver: Path) -> None:
     from skillstore.backup import backup_hermes
     from skillstore.restore import restore_hermes
@@ -498,6 +595,135 @@ def native_backup_parity(driver: Path) -> None:
         out = base / "rust-track-restore"
         cmd(*pwd, "restore", peer["snapshot"], "--output", str(out))
         verify(out)
+
+
+def automatic_hermes_backup_parity(driver: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from skillstore.backup import backup_hermes_if_changed
+    from skillstore.restore import restore_hermes
+
+    cli = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-auto-backup-parity-") as folder:
+        root = Path(folder).resolve()
+        profile = root / "profile"
+        backups = root / "backups"
+        skills = profile / "skills"
+        skill = skills / "automatic"
+        references = skill / "references"
+        references.mkdir(parents=True)
+        backups.mkdir(mode=0o700)
+        instructions = skill / "SKILL.md"
+        instructions.write_bytes(b"Read the supporting resource.\n")
+        support = references / "run.sh"
+        support.write_bytes(b"#!/bin/sh\nexit 0\n")
+        support.chmod(0o755)
+        (skills / ".hermes-metadata").write_bytes(b"excluded profile metadata")
+        (skill / ".fixture").write_bytes(b"nested supporting file")
+        long_reference = references / ("é" * 70 + ".txt")
+        long_reference.write_bytes(b"same logical path across tar formats")
+        (references / "empty").mkdir()
+        (profile / "unrelated").write_bytes(b"excluded profile file")
+        args = [str(cli), "backup-hermes", "--profile-root", str(profile), "--if-changed-to", str(backups)]
+
+        def native(ok=True):
+            result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+            if ok:
+                assert result.returncode == 0, result.stderr
+                return json.loads(result.stdout)
+            assert result.returncode and not result.stdout
+            return json.loads(result.stderr)["message"]
+
+        def check(restore):
+            staged = Path(restore["output"])
+            expected = {path.relative_to(profile): path.read_bytes()
+                        for path in (instructions, support, skill / ".fixture", long_reference) if path.exists()}
+            assert {path.relative_to(staged): path.read_bytes() for path in staged.rglob("*") if path.is_file()} == expected
+            assert (staged / references.relative_to(profile) / "empty").is_dir()
+            if support.exists():
+                assert stat.S_IMODE((staged / support.relative_to(profile)).stat().st_mode) == 0o700
+
+        for outs in ([], ["--output", str(backups / "manual"), "--if-changed-to", str(backups)]):
+            invalid = subprocess.run([*args[:-2], *outs], capture_output=True, text=True, timeout=30)
+            assert invalid.returncode == 2 and not invalid.stdout
+        assert list(backups.iterdir()) == []
+
+        python = backup_hermes_if_changed(str(profile), str(backups))
+        assert python["created"] is True and python["files"] == 4
+        original = {**python, "created": False}
+        check(json.loads(call(cli, "restore-hermes", python["archive"], "--sha256", python["sha256"],
+                              "--output", str(root / "native-restoration"))))
+        with ThreadPoolExecutor(2) as workers:
+            results = list(workers.map(lambda _: native(), range(2)))
+        assert results == [original, original]
+        assert len(list(backups.iterdir())) == 1
+
+        # Rewriting identical bytes and Hermes root metadata must not create history.
+        instructions.write_bytes(instructions.read_bytes())
+        (skills / ".hermes-metadata").write_bytes(b"changed ignored value")
+        assert native() == original
+        support.chmod(0o750)
+        with ThreadPoolExecutor(2) as workers:
+            results = list(workers.map(lambda _: native(), range(2)))
+        new, = [result for result in results if result["created"]]
+        reused, = [result for result in results if not result["created"]]
+        assert reused == {**new, "created": False} and new["files"] == 4
+        archive = Path(new["archive"])
+        assert stat.S_IMODE(archive.stat().st_mode) == 0o600 and archive.stat().st_nlink == 1
+        assert archive.name == f"hermes-auto-{new['sha256']}.tar.gz"
+        assert hashlib.sha256(archive.read_bytes()).hexdigest() == new["sha256"]
+        check(restore_hermes(new["archive"], new["sha256"], str(root / "python-restoration")))
+        assert backup_hermes_if_changed(str(profile), str(backups)) == reused
+        assert len(list(backups.glob("hermes-auto-*.tar.gz"))) == 2
+
+        # Damage the old digest-named archive without shortening it.
+        raw = archive.read_bytes()
+        damaged = bytes([raw[0] ^ 1]) + raw[1:]
+        archive.write_bytes(damaged)
+        assert "failed verification" in native(ok=False)
+        assert archive.read_bytes() == damaged
+        archive.write_bytes(raw)
+
+        alias = backups / "staged-alias"
+        os.link(archive, alias)
+        try:
+            assert "failed verification" in native(ok=False)
+            assert os.path.samefile(archive, alias) and archive.stat().st_nlink == 2
+        finally:
+            alias.unlink()
+
+        support_bytes = support.read_bytes()
+        support.unlink()
+        removed = backup_hermes_if_changed(str(profile), str(backups))
+        assert removed["created"] and removed["files"] == 3
+        assert native() == {**removed, "created": False}
+        check(json.loads(call(cli, "restore-hermes", removed["archive"], "--sha256", removed["sha256"],
+                              "--output", str(root / "removed-restoration"))))
+        support.write_bytes(support_bytes)
+        support.chmod(0o755)
+        assert backup_hermes_if_changed(str(profile), str(backups)) == original
+        assert native() == original
+        assert len(list(backups.glob("hermes-auto-*.tar.gz"))) == 3
+
+        # Running out of alternate comparison time still publishes the current
+        # verified archive, and the next exact match skips the budgeted scan.
+        budgeted = root / "budgeted"
+        budgeted.mkdir(mode=0o700)
+        moved = budgeted / archive.name
+        moved.write_bytes(archive.read_bytes())
+        moved.chmod(0o600)
+        support.chmod(0o750)
+        with patch("skillstore.backup._AUTO_COMPARE_SECONDS", 0):
+            fallback = backup_hermes_if_changed(str(profile), str(budgeted))
+            assert fallback["created"] and fallback["sha256"] != new["sha256"]
+            assert backup_hermes_if_changed(str(profile), str(budgeted)) == {**fallback, "created": False}
+        assert moved.read_bytes() == raw
+        check(restore_hermes(fallback["archive"], fallback["sha256"], str(root / "fallback-restoration")))
+
+        for i in range(3):
+            (backups / f".skillstore-auto-backup-retained-{i}.partial").touch(mode=0o600)
+        assert "inspect retained automatic backup partials" in native(ok=False)
+        assert len(list(backups.glob("*.partial"))) == 3
+        assert not any(path.name.startswith(".skillstore-backup-") for path in backups.iterdir())
 
 
 def native_stdio_session(argv, requests, env=None):
@@ -1641,10 +1867,19 @@ def main() -> None:
         if driver.with_name("skillstore-rust").is_file():
             native_backup_parity(driver)
             print("PASS: Hermes and tracking backups restore across Python and Rust")
+            automatic_hermes_backup_parity(driver)
+            print("PASS: automatic Hermes backups deduplicate, protect retained history, and restore with either CLI")
+            from qualify_auto_sync import qualify_all
+            qualify_all(driver.with_name("skillstore-rust"))
+            from qualify_instructions import qualify as qualify_instructions
+            with tempfile.TemporaryDirectory(prefix="skillstore-instructions-parity-") as folder:
+                qualify_instructions(driver.with_name("skillstore-rust"), Path(folder).resolve())
             native_transports_parity(driver)
             print("PASS: native private HTTP and MCP stdio interoperate with the Python client and state")
             private_listener_parity(driver)
             print("PASS: private container listener denies anonymous reads and accepts bearer auth")
+            private_registry_tls_parity(driver.with_name("skillstore-rust"))
+            print("PASS: private registry HTTPS verifies an explicit CA, host identity, and scoped bearer access")
             mcp_contribution_and_service_parity(driver)
             print("PASS: opt-in MCP contribution and backup work, and the service dry-run is private and loopback-only")
             candidate_cli_workflow(driver)

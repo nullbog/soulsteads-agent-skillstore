@@ -9,14 +9,18 @@ same-UID source tree atomic.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import gzip
 import hashlib
 import io
 import os
+import re
 import stat
 import tarfile
+from time import monotonic
 import uuid
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -32,6 +36,8 @@ _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 _OUTPUT_FLAGS = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 _AUTO_PARTIAL_PREFIX = ".skillstore-auto-backup-"
+_AUTO_ARCHIVE_NAME = re.compile(r"hermes-auto-([a-f0-9]{64})\.tar\.gz")
+_AUTO_COMPARE_SECONDS = 15
 _MAX_AUTO_PARTIALS = 3
 
 
@@ -166,10 +172,12 @@ def _add_tree(
             os.close(child_fd)
 
 
-def _sha256_from_fd(fd: int) -> str:
+def _sha256_from_fd(fd: int, deadline: float | None = None) -> str:
     digest = hashlib.sha256()
     os.lseek(fd, 0, os.SEEK_SET)
     while chunk := os.read(fd, 1024 * 1024):
+        if deadline is not None:
+            _check_comparison_time(deadline)
         digest.update(chunk)
     return digest.hexdigest()
 
@@ -261,18 +269,153 @@ def backup_hermes_if_changed(profile_root: str, directory: str) -> dict:
                            name_for_digest=lambda sha: f"hermes-auto-{sha}.tar.gz")
 
 
+def _private_digest_file(info):
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o600)
+
+
 def _verify_existing_auto_archive(directory_fd, name, size, digest):
     fd = os.open(name, _FILE_FLAGS, dir_fd=directory_fd)
     try:
         before = os.fstat(fd)
-        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.geteuid()
-                or stat.S_IMODE(before.st_mode) != 0o600 or before.st_size != size
+        if (not _private_digest_file(before) or before.st_size != size
                 or _sha256_from_fd(fd) != digest or not _same_object(before, os.fstat(fd))
                 or not _same_object(before, os.stat(name, dir_fd=directory_fd, follow_symlinks=False))):
             raise ValueError("existing automatic backup failed verification")
         return before
     finally:
         os.close(fd)
+
+
+def _scratch_file(directory_fd):
+    name = f".skillstore-expanded-{uuid.uuid4().hex}.partial"
+    fd = os.open(name, _OUTPUT_FLAGS, 0o600, dir_fd=directory_fd)
+    try:
+        os.unlink(name, dir_fd=directory_fd)
+        return os.fdopen(fd, "w+b")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _backup_inventory(raw, scratch):
+    from .restore import _TarReader, _expand_tar, _inventory, _require_tar_end
+
+    scratch.seek(0)
+    scratch.truncate()
+    expanded = _expand_tar(raw, scratch)
+    with tarfile.open(fileobj=_TarReader(scratch), mode="r:", errorlevel=2) as archive:
+        members, _ = _inventory(archive, expanded)
+        _require_tar_end(scratch, archive.offset, expanded)
+    return [(parts, member.isdir(), member.mode & 0o777, member.size, member.offset_data)
+            for parts, member in sorted(members.items())]
+
+
+def _same_snapshot(left_members, left_tar, right_members, right_tar):
+    if len(left_members) != len(right_members) or any(
+            a[:-1] != b[:-1] for a, b in zip(left_members, right_members)):
+        return False
+    for a, b in zip(left_members, right_members):
+        remaining = a[-2]
+        left_tar.seek(a[-1])
+        right_tar.seek(b[-1])
+        while remaining:
+            length = min(remaining, 64 * 1024)
+            data = left_tar.read(length)
+            if len(data) != length or data != right_tar.read(length):
+                return False
+            remaining -= length
+    return True
+
+
+def _find_auto_archive(directory_fd, output_fd, name, written, digest, deadline):
+    try:
+        existing = _verify_existing_auto_archive(directory_fd, name, written.st_size, digest)
+    except FileNotFoundError:
+        pass
+    else:
+        return name, digest, existing
+    try:
+        return _find_alternate_archive(directory_fd, output_fd, deadline)
+    except _ComparisonExpired:
+        return None
+    except OSError as error:
+        if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+            raise
+        # The compressed snapshot is already staged and its digest computed.
+        # Expanding archives for cross-encoder deduplication is optional.
+        return None
+
+
+def _find_alternate_archive(directory_fd, output_fd, deadline):
+    from .errors import ValidationFailed
+    from .restore import _MAX_ARCHIVE_BYTES
+
+    alternatives = []
+    with os.scandir(directory_fd) as entries:
+        for entry in entries:
+            _check_comparison_time(deadline)
+            match = _AUTO_ARCHIVE_NAME.fullmatch(entry.name)
+            if match:
+                info = entry.stat(follow_symlinks=False)
+                if _private_digest_file(info) and info.st_size <= _MAX_ARCHIVE_BYTES:
+                    alternatives.append((-info.st_mtime_ns, entry.name, match[1]))
+    if not alternatives:
+        return None
+    # A recent alternate encoding is the common match after a backend switch.
+    with (io.FileIO(output_fd, closefd=False) as staged_file,
+          _scratch_file(directory_fd) as new_scratch, _scratch_file(directory_fd) as old_scratch):
+        staged = _ComparisonFile(staged_file, deadline)
+        new_tar = _ComparisonFile(new_scratch, deadline)
+        old_tar = _ComparisonFile(old_scratch, deadline)
+        new_members = _backup_inventory(staged, new_tar)
+        for _, old_name, old_digest in sorted(alternatives):
+            _check_comparison_time(deadline)
+            fd = os.open(old_name, _FILE_FLAGS, dir_fd=directory_fd)
+            with os.fdopen(fd, "rb") as old:
+                original = os.fstat(fd)
+                if (not _private_digest_file(original) or original.st_size > _MAX_ARCHIVE_BYTES
+                        or _sha256_from_fd(fd, deadline) != old_digest):
+                    continue
+                try:
+                    old_members = _backup_inventory(_ComparisonFile(old, deadline), old_tar)
+                except (EOFError, gzip.BadGzipFile, tarfile.TarError, ValidationFailed, zlib.error):
+                    continue
+                if (_same_snapshot(new_members, new_tar, old_members, old_tar)
+                        and _same_object(original, os.fstat(fd))
+                        and _same_object(original, os.stat(old_name, dir_fd=directory_fd, follow_symlinks=False))):
+                    return old_name, old_digest, original
+    return None
+
+
+class _ComparisonExpired(Exception):
+    pass
+
+
+def _check_comparison_time(deadline):
+    if monotonic() >= deadline:
+        raise _ComparisonExpired
+
+
+class _ComparisonFile:
+    def __init__(self, raw, deadline):
+        self.raw = raw
+        self.deadline = deadline
+        self.tell = raw.tell
+        self.truncate = raw.truncate
+        self.close = raw.close
+
+    def read(self, size):
+        _check_comparison_time(self.deadline)
+        return self.raw.read(size)
+
+    def write(self, data):
+        _check_comparison_time(self.deadline)
+        return self.raw.write(data)
+
+    def seek(self, *args):
+        _check_comparison_time(self.deadline)
+        return self.raw.seek(*args)
 
 
 def _write_skills_archive(writer, skills_fd, skills_opened, *, stable):
@@ -294,6 +437,7 @@ def _write_skills_archive(writer, skills_fd, skills_opened, *, stable):
 def _archive_skills(source_path, destination_path, *, output_name=None, name_for_digest=None, subtree=None,
                     keys=None, deduplicate=False):
     """Publish once, with either a fixed basename or an internal digest-based name."""
+    comparison_deadline = monotonic() + _AUTO_COMPARE_SECONDS if deduplicate else None
     source_fd = _open_absolute_directory(source_path, "profile_root" if subtree else "skills root")
     destination_fd = -1
     skills_fd = -1
@@ -362,30 +506,39 @@ def _archive_skills(source_path, destination_path, *, output_name=None, name_for
         if (written.st_nlink != 1 or stat.S_IMODE(written.st_mode) != 0o600 or
                 not _same_object(written, os.stat(partial, dir_fd=destination_fd, follow_symlinks=False))):
             raise ValueError("backup staging file changed while archiving")
-        receipt = {"archive": f"{destination_path}/{output_name}", "sha256": archive_sha256, "files": budget.files}
         # Automatic archives must never have a published name plus a staging
         # hard link after interruption. The exclusive rename consumes the
         # staging name atomically; do not fall back to link-plus-unlink.
-        try:
-            if deduplicate:
-                rename_noreplace(destination_fd, partial, destination_fd, output_name)
-            else:
-                os.link(partial, output_name, src_dir_fd=destination_fd, dst_dir_fd=destination_fd,
-                        follow_symlinks=False)
-        except FileExistsError:
-            if not deduplicate:
-                raise
-            existing = _verify_existing_auto_archive(destination_fd, output_name, written.st_size, archive_sha256)
-            if not _same_object(written, os.stat(partial, dir_fd=destination_fd, follow_symlinks=False)):
-                raise ValueError("backup staging file changed while archiving")
-            os.unlink(partial, dir_fd=destination_fd)
-            os.fsync(destination_fd)
+        if deduplicate:
+            matching = _find_auto_archive(
+                destination_fd, output_fd, output_name, written, archive_sha256, comparison_deadline)
+            _require_current_directory(source_path, source_fd)
+            if not _same_object(skills_opened, source_stat()):
+                raise ValueError("skills root changed while archiving")
             _require_current_directory(destination_path, destination_fd)
             _private_directory(destination_fd)
-            if not _same_object(existing, os.stat(output_name, dir_fd=destination_fd, follow_symlinks=False)):
-                raise ValueError("existing automatic backup changed while verifying")
-            return {**receipt, "created": False}
-        if not deduplicate:
+            if not _same_object(written, os.stat(partial, dir_fd=destination_fd, follow_symlinks=False)):
+                raise ValueError("backup staging file changed while archiving")
+            if matching is None:
+                try:
+                    rename_noreplace(destination_fd, partial, destination_fd, output_name)
+                except FileExistsError:
+                    existing = _verify_existing_auto_archive(
+                        destination_fd, output_name, written.st_size, archive_sha256)
+                    matching = output_name, archive_sha256, existing
+            if matching is not None:
+                output_name, archive_sha256, existing = matching
+                os.unlink(partial, dir_fd=destination_fd)
+                os.fsync(destination_fd)
+                _require_current_directory(destination_path, destination_fd)
+                _private_directory(destination_fd)
+                if not _same_object(existing, os.stat(output_name, dir_fd=destination_fd, follow_symlinks=False)):
+                    raise ValueError("existing automatic backup changed while verifying")
+                return {"archive": f"{destination_path}/{output_name}", "sha256": archive_sha256,
+                        "files": budget.files, "created": False}
+        else:
+            os.link(partial, output_name, src_dir_fd=destination_fd, dst_dir_fd=destination_fd,
+                    follow_symlinks=False)
             named_output = os.stat(output_name, dir_fd=destination_fd, follow_symlinks=False)
             if named_output.st_nlink != 2 or not _same_object(os.fstat(output_fd), named_output):
                 raise ValueError("output changed while publishing backup")
@@ -403,6 +556,7 @@ def _archive_skills(source_path, destination_path, *, output_name=None, name_for
             or (written.st_size, written.st_mtime_ns) != (named_output.st_size, named_output.st_mtime_ns)
         ):
             raise ValueError("output changed while archiving")
+        receipt = {"archive": f"{destination_path}/{output_name}", "sha256": archive_sha256, "files": budget.files}
         return {**receipt, "created": True} if deduplicate else receipt
     finally:
         if output_fd >= 0:

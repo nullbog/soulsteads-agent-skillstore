@@ -132,8 +132,9 @@ def test_latest_release_inspection_response_wins(tmp_path):
         output.get_by_role('button', name='Compare to latest reviewed').click()
         page.wait_for_function('() => window.__heldDiff === true', timeout=5000)
         output.get_by_role('button', name='Release details').click()
-        api.expect(output.locator('pre')).to_contain_text('"status": "reviewed"')
-        api.expect(output.locator('pre')).to_contain_text('"status": "reviewed"')
+        inspection = output.locator(':scope > div > pre')
+        api.expect(inspection).to_contain_text('"status": "reviewed"')
+        api.expect(inspection).to_contain_text('"status": "reviewed"')
 
     run_browser(store, check)
 

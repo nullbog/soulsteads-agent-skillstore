@@ -23,6 +23,12 @@ A skill is a reusable set of instructions for an agent, sometimes with examples 
 
 The [browser catalog](docs/usage.md#browse-the-registry-in-a-browser) is for browsing, comparing, and reviewing. Install into an agent’s setup with the [CLI or a connected harness](docs/quickstart.md#use-with-a-harness). Approval records a reviewer’s decision about that version; it doesn’t guarantee how an agent will behave.
 
+## Skillstore in action
+
+Browse reviewed skills and see which versions are ready to use. This desktop screenshot uses a demo registry running the dashboard on `main`.
+
+![Skillstore’s desktop catalog showing three sample skills and their reviewed versions.](assets/skillstore-catalog.jpg)
+
 ## Quickstart
 
 [Try it locally](docs/quickstart.md) to install Skillstore and try a sample skill

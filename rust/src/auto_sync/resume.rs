@@ -63,7 +63,7 @@ pub(super) fn run(
     if expected != entry.initial_revision {
         return Err("baseline-changed");
     }
-    if entry.save.is_some() || entry.reviews.values().any(|intent| intent.ticket.is_none()) {
+    if entry.reviews.values().any(|intent| intent.ticket.is_none()) {
         return Err("resume-unresolved-work");
     }
     let already =
@@ -102,6 +102,12 @@ pub(super) fn run(
     {
         return Err("resume-source-mismatch");
     }
+    if entry
+        .candidates()
+        .any(|intent| intent.revision != request.revision || intent.digest == request.digest)
+    {
+        return Err("resume-unresolved-work");
+    }
     let root = config.root.join("skills");
     let hermes = config.scope == "hermes-profile";
     let path = check_source(&root, &relative, hermes)?;
@@ -122,8 +128,12 @@ pub(super) fn run(
     }
     if !already {
         let entry = state.skills.get_mut(name).unwrap();
+        // The verified restore now occupies the CAS revision of every pending save.
         entry.revision = request.revision;
         entry.digest = Some(request.digest.clone());
+        entry.save = None;
+        entry.save_alternates.clear();
+        state.schema = state.current_schema();
         persist(directory, state)?;
     }
     Ok(

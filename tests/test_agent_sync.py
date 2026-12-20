@@ -628,6 +628,43 @@ def resume_request(request, head, source=1, previous=2):
                                   "source_revision": source, "previous_revision": previous}}
 
 
+def test_unchanged_nonzero_enrollment_survives_restart_and_restore(system):
+    request, skill, clients, _, _ = system
+    agent = clients["agent"]
+    for expected, content in enumerate(("first\n", "second\n")):
+        (skill / FILE).write_text(content)
+        payload = base64.b64encode(package.pack(package.read_tree(skill))).decode()
+        head = agent._call("tracked_save", expected_revision=expected, package_b64=payload)
+    request["skills"][NAME]["expected_revision"] = 2
+    assert helper(request) == {"status": "unchanged", "revision": 2}
+    state = json.loads(Path(request["state_dir"], "state.json").read_text())
+    assert state["skills"][NAME]["digest"] == head["digest"]
+    source = agent._call("tracked_package", name=NAME, revision=1)
+    restored = agent._call("tracked_save", expected_revision=2, package_b64=source["package_b64"])
+    (skill / FILE).write_text("first\n")
+    reply = helper(resume_request(request, restored), check=False)
+    assert reply.returncode == 0, reply.stderr
+    assert json.loads(reply.stdout)["resume"]["status"] == "resumed"
+    assert helper(request) == {"status": "unchanged", "revision": 3}
+    assert [row["revision"] for row in history(clients)] == [3, 2, 1]
+
+
+def test_sync_accepts_full_history_page_with_maximum_length_descriptions(system):
+    request, skill, clients, _, _ = system
+    (skill / "SKILL.md").write_text(
+        f"---\nname: {NAME}\ndescription: {'🐝' * package.MAX_DESCRIPTION}\n---\nSynthetic instructions.\n"
+    )
+    for expected in range(200):
+        (skill / FILE).write_text(f"Synthetic revision {expected}\n")
+        payload = base64.b64encode(package.pack(package.read_tree(skill))).decode()
+        clients["agent"]._call("tracked_save", expected_revision=expected, package_b64=payload)
+    rows = history(clients)
+    assert len(rows) == 200 and len(json.dumps(rows).encode()) > 1024 * 1024
+    request["skills"][NAME]["expected_revision"] = 200
+    assert helper(request) == {"status": "unchanged", "revision": 200}
+    assert history(clients) == rows
+
+
 def test_explicit_resume_after_operator_restore_preserves_siblings_and_next_save(system):
     request, skill, clients, _, store = system
     policy = request["skills"][NAME]
@@ -699,22 +736,48 @@ def test_resume_refuses_unresolved_review(system):
     assert state_file.read_bytes() == before
 
 
-def test_resume_refuses_uncertain_save(system):
-    request, skill, clients, _, _ = system
-    with interrupted_delivery(request["registry"], iter(["forward", "forward", "hold"])) as (url, saves, _):
-        request["registry"] = url
-        assert helper(request)["revision"] == 1
+@pytest.mark.parametrize("matching_alternate", [False, True])
+def test_resume_retires_only_superseded_saves(system, matching_alternate):
+    request, skill, clients, _, store = system
+    operator = RemoteStore(request["registry"], add_token(store, "operator", tracked_operator=True))
+    attempts = iter(["forward", "forward", "hold", "hold", "forward"])
+    with interrupted_delivery(request["registry"], attempts) as (url, saves, _):
+        request = {**request, "registry": url}
+        request["skills"][NAME]["review_version"] = "1.2.0"
+        assert helper(request)["status"] == "submitted"
         (skill / FILE).write_text("second body\n")
         assert helper(request)["revision"] == 2
-        (skill / FILE).write_text("uncertain third body\n")
+        (skill / FILE).write_text("first uncertain candidate\n")
+        assert helper(request)["status"] == "registry-unavailable"
+        (skill / FILE).write_text("first\n" if matching_alternate else "second uncertain candidate\n")
         assert helper(request)["status"] == "registry-unavailable"
         source = clients["agent"]._call("tracked_package", name=NAME, revision=1)
-        restored = clients["agent"]._call("tracked_save", expected_revision=2, package_b64=source["package_b64"])
-        (skill / FILE).write_text("first\n")
+        restored = operator._call("tracked_save", owner="agent", expected_revision=2, package_b64=source["package_b64"])
         state_file = Path(request["state_dir"], "state.json")
         before = state_file.read_bytes()
-        assert helper(resume_request(request, restored), check=False).stderr.strip() == "resume-unresolved-work"
-        assert state_file.read_bytes() == before and saves == [200, 200, "held"]
+        rows, reviews = history(clients), clients["reviewer"]._call("tracked_reviews")
+        resume = resume_request(request, restored)
+        status = "resume-unresolved-work" if matching_alternate else "resume-local-mismatch"
+        assert helper(resume, check=False).stderr.strip() == status
+        assert state_file.read_bytes() == before and saves == [200, 200, "held", "held"]
+        assert history(clients) == rows and clients["reviewer"]._call("tracked_reviews") == reviews
+        if matching_alternate:
+            return
+
+        (skill / FILE).write_text("first\n")
+        reply = helper(resume, check=False)
+        assert reply.returncode == 0, reply.stderr
+        assert json.loads(reply.stdout)["resume"]["status"] == "resumed"
+        expected = json.loads(before)["skills"][NAME]
+        expected.update(revision=3, digest=restored["digest"], save=None)
+        del expected["save_alternates"]
+        assert json.loads(state_file.read_text())["skills"][NAME] == expected
+        assert json.loads(helper(resume, check=False).stdout)["resume"]["status"] == "already-resumed"
+        assert saves == [200, 200, "held", "held"] and history(clients) == rows
+        assert clients["reviewer"]._call("tracked_reviews") == reviews
+        (skill / FILE).write_text("next private candidate\n")
+        assert helper(request) == {"status": "saved", "revision": 4}
+        assert history(clients)[1:] == rows
 
 
 def test_invalid_credential_and_credential_role_are_rejected(system):

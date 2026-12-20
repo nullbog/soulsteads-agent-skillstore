@@ -156,6 +156,7 @@ $('connect').addEventListener('submit', async (e) => {
   const focusInConnect = () => document.activeElement === document.body
     || $('connect-panel').contains(document.activeElement);
   const active = { token, controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false },
+    proposalFilters: { query: '', openOnly: true },
     uncertainUploads: new Map(), reconciledUploads: new Map(), updateUploadForm: {} };
   session = active;
   $('token').value = '';
@@ -200,7 +201,7 @@ $('detail').addEventListener('close', () => {
 window.addEventListener('pagehide', reset);
 for (const tab of tabs) tab.addEventListener('click', () => navigate(tab.dataset.section));
 
-async function navigate(next) {
+async function navigate(next, {focusProposal} = {}) {
   section = next;
   const active = session, version = ++revision;
   const current = () => session === active && version === revision;
@@ -228,8 +229,8 @@ async function navigate(next) {
     const form = el('form', null, 'toolbar panel'), grid = el('div', null, 'grid');
     const query = field(form, catalog ? 'Name or description' : 'Skill name', 'search');
     const filter = field(form, catalog ? 'Include unreviewed' : 'Open only', 'checkbox');
-    if (catalog) query.value = active.catalogFilters.query;
-    filter.checked = !catalog || active.catalogFilters.include_unreviewed;
+    query.value = catalog ? active.catalogFilters.query : active.proposalFilters.query;
+    filter.checked = catalog ? active.catalogFilters.include_unreviewed : active.proposalFilters.openOnly;
     const submit = el('button', 'Apply filters');
     form.append(submit); view.append(form, grid);
     const load = async () => {
@@ -238,9 +239,11 @@ async function navigate(next) {
       status.textContent = 'Loading…'; grid.replaceChildren();
       try {
         const q = query.value.trim();
+        const openOnly = filter.checked;
         if (catalog) active.catalogFilters = { query: q, include_unreviewed: filter.checked };
+        else active.proposalFilters = { query: q, openOnly };
         const items = catalog ? await rpc(active, 'list_skills', active.catalogFilters) :
-          await rpc(active, 'list_proposals', { ...(q && { skill: q }), ...(filter.checked && { status: 'open' }) });
+          await rpc(active, 'list_proposals', { ...(q && { skill: q }), ...(openOnly && { status: 'open' }) });
         if (!current()) return;
         status.textContent = `${items.length} ${catalog ? 'skills' : 'proposals'} found.`;
         if (catalog && q && !items.length) {
@@ -254,12 +257,31 @@ async function navigate(next) {
             }, 'primary'));
           grid.append(empty);
         }
+        if (!catalog && !items.length) {
+          const empty = el('div', null, 'panel card');
+          const isFiltered = Boolean(q) || !openOnly;
+          if (isFiltered) {
+            empty.append(el('h3', 'No matching proposals'),
+              el('p', 'Clear filters to see the default open queue.'),
+              button('Clear filters', () => {
+                query.value = '';
+                filter.checked = true;
+                query.focus();
+                form.requestSubmit(submit);
+              }, 'primary'));
+          } else {
+            empty.append(el('h3', 'No open proposals'), el('p', 'There are no proposals waiting for a decision.'));
+          }
+          grid.append(empty);
+        }
         for (const item of items) {
           const card = el('article', null, 'panel card');
           card.append(el('h3', catalog ? item.name : item.skill || item.id),
             el('p', catalog ? item.description : `${item.status} · ${item.id}`));
           if (catalog && item.latest_reviewed) card.append(el('small', `Reviewed: ${item.latest_reviewed}`));
-          card.append(button(catalog ? 'View skill' : active.tracked.review ? 'Review proposal' : 'View proposal', () => openDetail(catalog, item)));
+          const control = button(catalog ? 'View skill' : active.tracked.review ? 'Review proposal' : 'View proposal', () => openDetail(catalog, item));
+          if (!catalog) control.dataset.proposalId = item.id;
+          card.append(control);
           grid.append(card);
         }
       } catch (error) { if (current()) status.textContent = error.message; }
@@ -272,6 +294,13 @@ async function navigate(next) {
     };
     form.addEventListener('submit', (e) => { e.preventDefault(); if (!submit.disabled) load(); });
     await load();
+    if (!catalog && current() && focusProposal && document.activeElement === document.body) {
+      const result = [...grid.querySelectorAll('[data-proposal-id]')]
+        .find(control => control.dataset.proposalId === focusProposal);
+      const heading = view.querySelector('h2');
+      heading.tabIndex = -1;
+      (result ?? heading).focus();
+    }
   } else if (next === 'activity') {
     try { const data = await rpc(active, 'audit', { limit: 50 }); if (current()) view.append(pre(data)); }
     catch (error) { if (current()) status.textContent = error.message; }
@@ -1273,12 +1302,13 @@ function packageAction(parent, label, fields, {active, current, status, method, 
     : `${result.name} ${result.version} submitted for review. Select Include unreviewed to find it.`;
   const uncertain = 'The registry may have received the earlier submission. Check submission status before retrying.';
   const manual = 'Ask a registry operator to verify the earlier submission before trying again. If you reconnect or reload, make that check before resubmitting.';
-  let submitting = false, ownAttempt, ownDraft, reconciledDraft, focusCheck;
+  let submitting = false, ownAttempt, ownDraft, reconciledDraft, focusCheck, reportRejection;
   const hasDraft = action(parent, label, fields, async (values, draft) => {
     const request = metadata(values);
     const scope = scopeFor(request);
     if (!current() || active.writing || active.uncertainUploads.has(scope)) return;
     active.writing = submitting = true;
+    reportRejection();
     if (name) $('close').disabled = true;
     status.textContent = 'Submitting package…';
     let attempt;
@@ -1312,6 +1342,10 @@ function packageAction(parent, label, fields, {active, current, status, method, 
         ownDraft = draft;
         active.uncertainUploads.set(scope, attempt);
         if (current()) status.textContent = '';
+      } else if (current() && attempt && draft.matches()) {
+        const subject = method === 'submit' ? 'Release candidate' : 'Proposal';
+        status.textContent = '';
+        reportRejection(`${subject} was not submitted: ${error.message}`, draft);
       } else if (current()) {
         status.textContent = draft.matches() ? error.message : `Earlier draft: ${error.message}`;
       }
@@ -1328,6 +1362,15 @@ function packageAction(parent, label, fields, {active, current, status, method, 
       const scope = selectedScope();
       if (active.uncertainUploads.has(scope)) return scope;
       if (method === 'submit') return [...active.uncertainUploads.keys()].find(key => key.startsWith('submit:'));
+    };
+    const rejection = el('p', null, 'action-error');
+    rejection.setAttribute('role', 'alert');
+    rejection.tabIndex = -1;
+    rejection.hidden = true;
+    reportRejection = (message, draft) => {
+      rejection.textContent = message ?? '';
+      rejection.hidden = !message;
+      if (message && draft.mayMoveFocus()) rejection.focus();
     };
     const recovery = el('p', null, 'upload-status');
     recovery.setAttribute('role', 'status');
@@ -1378,7 +1421,7 @@ function packageAction(parent, label, fields, {active, current, status, method, 
       }
     });
     focusCheck = () => { if (!check.hidden) check.focus(); };
-    form.append(recovery, check);
+    form.append(rejection, recovery, check);
     const update = () => {
       if (!current()) return;
       const attempt = active.uncertainUploads.get(toCheck());
@@ -1389,7 +1432,10 @@ function packageAction(parent, label, fields, {active, current, status, method, 
       }
       check.hidden = !attempt;
     };
-    form.addEventListener('input', update);
+    form.addEventListener('input', () => {
+      reportRejection();
+      update();
+    });
     active.updateUploadForm[method] = update;
     update();
     return update;
@@ -1442,9 +1488,9 @@ async function openDetail(catalog, item, targetVersion = null) {
     try { const data = await rpc(active, method, params); if (current() && latest()) output.replaceChildren(pre(data?.diff ?? data)); }
     catch (error) { if (current() && latest()) output.replaceChildren(el('p', error.message)); }
   };
-  const refreshDetail = async message => {
+  const refreshDetail = async (message, options) => {
     dialog.close();
-    const refresh = navigate(section);
+    const refresh = navigate(section, options);
     const nextView = revision;
     await refresh;
     if (session === active && nextView === revision) $('status').textContent = message;
@@ -1456,7 +1502,7 @@ async function openDetail(catalog, item, targetVersion = null) {
     $('close').disabled = true;
     try {
       await rpc(active, method, params);
-      if (current()) await refreshDetail('Registry updated.');
+      if (current()) await refreshDetail('Registry updated.', {focusProposal: method === 'decide_proposal' ? id : undefined});
     } catch (error) {
       if (current()) status.textContent = error.message;
     }

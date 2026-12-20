@@ -296,11 +296,13 @@ tree, and unresolved work before it updates only that skill's journal entry.
 It writes no registry data and queues no review. Older helpers reject the
 resume request. Upgrade the deployed helper before attempting it.
 
-If the helper reports `resume-unresolved-work`, resolve the pending work
-under the original policy before retrying. On a head, journal, or source
-mismatch, compare the current authenticated history and the last confirmed
-local revision. If the local digest differs, stage the verified restored
-archive again. Keep the journal intact for these checks.
+A verified restore clears pending saves for the same revision when every
+pending digest differs from the restored digest. If the helper reports
+`resume-unresolved-work`, resolve the pending work under the original policy
+before retrying. On a head, journal, or source mismatch, compare the current
+authenticated history and the last confirmed local revision. If the local
+digest differs, stage the verified restored archive again. Keep the journal
+intact for these checks.
 
 ## Helper interface
 

@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import ssl
 import stat
 import sys
 from time import monotonic
@@ -24,6 +23,7 @@ from . import package as pkg
 from .agent_library import actor_id
 from .backup import _open_absolute_directory, _same_object
 from .errors import SkillstoreError, ValidationFailed
+from .remote import registry_tls_context
 
 
 MAX_WIRE = 64 * 1024
@@ -504,12 +504,7 @@ class Registry:
         self.headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token.decode("ascii")}
         handlers = [ProxyHandler({}), NoRedirect()]
         if config.registry.startswith("https://"):
-            # create_default_context() can write TLS key material to an
-            # ambient SSLKEYLOGFILE. Build a verified client with explicit
-            # system trust and no key logging instead.
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            context.load_default_certs(ssl.Purpose.SERVER_AUTH)
-            handlers.append(HTTPSHandler(context=context))
+            handlers.append(HTTPSHandler(context=registry_tls_context()))
         self.opener = build_opener(*handlers)
         self.deadline = deadline
 

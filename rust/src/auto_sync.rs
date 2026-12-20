@@ -32,6 +32,8 @@ use std::{
 };
 
 const MAX_METADATA: usize = 1024 * 1024;
+// A Python registry can return 200 descriptions of 1024 characters at up to 12 JSON bytes each.
+const MAX_HISTORY_RESPONSE: usize = 3 * 1024 * 1024;
 const MAX_REVISION: u64 = (1 << 53) - 2;
 const MAX_SAVE_CANDIDATES: usize = 8;
 const MAX_GENERATED_REVIEWS: usize = 8;
@@ -677,7 +679,7 @@ fn registry(config: &Config) -> Result<RemoteClient> {
 }
 
 fn require_agent(registry: &RemoteClient) -> Result<()> {
-    let access = call::<Value>(registry, "tracked_access", json!({}))?;
+    let access = call::<Value>(registry, "tracked_access", json!({}), MAX_METADATA)?;
     if access == json!({"own": true, "operate": false, "review": false}) {
         Ok(())
     } else {
@@ -700,9 +702,10 @@ fn call<T: serde::de::DeserializeOwned>(
     registry: &RemoteClient,
     method: &str,
     payload: Value,
+    limit: usize,
 ) -> Result<T> {
     let value = registry
-        .call_with_response_limit(method, payload, MAX_METADATA)
+        .call_with_response_limit(method, payload, limit)
         .map_err(remote_error)?;
     serde_json::from_value(value).map_err(|_| "invalid-registry-receipt")
 }
@@ -777,6 +780,7 @@ fn history(
         registry,
         "tracked_history",
         json!({"owner": owner, "name": name, "before_revision": before}),
+        MAX_HISTORY_RESPONSE,
     )?;
     let mut previous = before.unwrap_or(MAX_REVISION + 1);
     if rows.len() > 200 {
@@ -1067,6 +1071,10 @@ impl Sync<'_> {
         let tree = capture(&path)?;
         let digest = package::tree_digest(&tree);
         if latest.is_some_and(|row| row.digest == digest) {
+            if entry.digest.is_none() {
+                self.state.skills.get_mut(name).unwrap().digest = Some(digest);
+                self.save_state()?;
+            }
             return Ok(ReviewReceipt::progress(reviewed, "unchanged", head));
         }
         if head == MAX_REVISION {
@@ -1155,6 +1163,7 @@ impl Sync<'_> {
             &self.registry,
             "tracked_save",
             json!({"owner": owner, "expected_revision": head, "package_b64": STANDARD.encode(archive)}),
+            MAX_METADATA,
         )?;
         if !matches_revision(&row, owner, name, intent.revision, &intent.digest) {
             return Err("invalid-registry-receipt");

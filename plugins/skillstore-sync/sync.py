@@ -15,13 +15,14 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
 import tarfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -34,6 +35,8 @@ FILE_ID = re.compile(r"(?:0|[1-9][0-9]{0,19})")
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 READ_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 MAX_METADATA = 1024 * 1024
+# The registry may return 200 descriptions of 1024 characters, up to 12 JSON bytes per character.
+MAX_HISTORY_RESPONSE = 3 * 1024 * 1024
 MAX_FILE = 5 * 1024 * 1024
 MAX_PACKAGE = 20 * 1024 * 1024
 MAX_ENTRIES = 500
@@ -428,15 +431,31 @@ class Registry:
         self.url = config["registry"] + "/v1/rpc"
         self.owner = config["owner"]
         self.headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token.decode("ascii")}
-        self.opener = build_opener(ProxyHandler({}), NoRedirect())
+        handlers = [ProxyHandler({}), NoRedirect()]
+        if self.url.startswith("https://"):
+            # Use the same trust policy as the installed registry client without requiring its package.
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.hostname_checks_common_name = False
+            try:
+                if bundle := os.environ.get("SSL_CERT_FILE"):
+                    if not Path(bundle).is_absolute():
+                        raise SyncError("registry-unavailable")
+                    context.load_verify_locations(cafile=bundle)
+                else:
+                    context.load_default_certs(ssl.Purpose.SERVER_AUTH)
+            except (OSError, ValueError):
+                raise SyncError("registry-unavailable") from None
+            handlers.append(HTTPSHandler(context=context))
+        self.opener = build_opener(*handlers)
 
     def call(self, method, **params):
         body = json.dumps({"method": "tracked_" + method, "params": params}).encode()
         request = Request(self.url, body, self.headers)
+        limit = MAX_HISTORY_RESPONSE if method == "history" else MAX_METADATA
         try:
             with self.opener.open(request, timeout=4) as response:
-                data = response.read(MAX_METADATA + 1)
-            if len(data) > MAX_METADATA:
+                data = response.read(limit + 1)
+            if len(data) > limit:
                 raise SyncError("invalid-registry-receipt")
             receipt = json.loads(data)
         except HTTPError as exc:
@@ -749,6 +768,9 @@ def reconcile_skill(config, registry, name, policy, entry, commit, state_fd, dis
     files = capture(target, name)
     digest = digest_files(files)
     if head and digest == head["digest"]:
+        if entry["digest"] is None:
+            entry["digest"] = digest
+            commit()
         return {**(reviewed or {"status": "unchanged"}), "revision": head_revision}
     if head_revision == MAX_REVISION:
         raise SyncError("revision-limit")
@@ -821,7 +843,7 @@ def resume_skill(config, state, commit, state_fd):
         verify_discovery_directory(config, ledger)
     if policy["expected_revision"] != entry["initial_revision"]:
         raise SyncError("baseline-changed")
-    if entry["save"] is not None or any(receipt["ticket"] is None for receipt in entry["reviews"].values()):
+    if any(receipt["ticket"] is None for receipt in entry["reviews"].values()):
         raise SyncError("resume-unresolved-work")
     already_resumed = entry["revision"] == revision and entry["digest"] == digest
     if not already_resumed and (entry["revision"] != previous or entry["digest"] is None):
@@ -840,6 +862,10 @@ def resume_skill(config, state, commit, state_fd):
         source = older[0] if older else None
     if source is None or source["revision"] != source_revision or source["digest"] != digest:
         raise SyncError("resume-source-mismatch")
+    if entry["save"] is not None:
+        candidates = [entry["save"], *entry.get("save_alternates", [])]
+        if any(intent["revision"] != revision or intent["digest"] == digest for intent in candidates):
+            raise SyncError("resume-unresolved-work")
     target = skill_parent(config, relative)
     files = capture(target, name)
     if digest_files(files) != digest:
@@ -853,7 +879,9 @@ def resume_skill(config, state, commit, state_fd):
     if digest_files(capture(skill_parent(config, relative), name)) != digest:
         raise SyncError("resume-local-mismatch")
     if not already_resumed:
-        entry.update(revision=revision, digest=digest)
+        # The verified restore now occupies the CAS revision of every pending save.
+        entry.update(revision=revision, digest=digest, save=None)
+        entry.pop("save_alternates", None)
         commit()
     return {"resume": {"status": "already-resumed" if already_resumed else "resumed",
                        "name": name, "revision": revision, "digest": digest}}

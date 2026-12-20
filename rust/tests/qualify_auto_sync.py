@@ -620,6 +620,11 @@ def qualify_resume(binary, scratch, scope):
         for revision in (1, 2, 3):
             support.write_text(f"Resource {revision}\n")
             assert sync(first)["skills"][SKILL]["revision"] == revision
+        faults["hold"] = True
+        for label, runtime in (("first", first), ("alternate", second)):
+            support.write_text(f"Unacknowledged {label} candidate\n")
+            assert sync(runtime)["skills"][SKILL]["status"] == "registry-unavailable"
+        faults["hold"] = False
         archived = rpc(upstream, agent, "tracked_package", name=SKILL, revision=1)
         restored = rpc(upstream, operator, "tracked_save", owner="fixture-agent", expected_revision=3,
                        package_b64=archived["package_b64"])
@@ -649,7 +654,9 @@ def qualify_resume(binary, scratch, scope):
         outcome = sync(first)["resume"]
         assert outcome == {"status": "resumed", "name": SKILL, "revision": 4, "digest": restored["digest"]}
         expected = json.loads(old_data)
-        expected["skills"][SKILL].update(revision=4, digest=restored["digest"])
+        expected["skills"][SKILL].update(revision=4, digest=restored["digest"], save=None)
+        del expected["skills"][SKILL]["save_alternates"]
+        expected["schema"] = 1
         assert json.loads(journal.read_bytes()) == expected
         saved = journal.read_bytes()
         assert sync(second)["resume"]["status"] == "already-resumed" and journal.read_bytes() == saved

@@ -455,6 +455,7 @@ def private_registry_tls_parity(cli: Path) -> None:
     import ssl
     from threading import Thread
     from unittest.mock import patch
+    from skillstore.errors import SkillstoreError
     from skillstore.remote import RemoteStore
     from skillstore.server import add_token, make_server, revoke_tokens
 
@@ -465,7 +466,7 @@ def private_registry_tls_parity(cli: Path) -> None:
         ca, ca_key = root / "ca.pem", root / "ca-key.pem"
         cert, key = root / "registry.pem", root / "registry-key.pem"
         config = root / "openssl.cnf"
-        config.write_text("[req]\nprompt=no\ndistinguished_name=dn\n[dn]\nCN=Skillstore fixture\n"
+        config.write_text("[req]\nprompt=no\ndistinguished_name=dn\n[dn]\nCN=localhost\n"
                           "[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n"
                           "[server]\nbasicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\n"
                           "keyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n")
@@ -507,8 +508,19 @@ def private_registry_tls_parity(cli: Path) -> None:
                         return subprocess.run([str(cli), "--store", f"https://{host}:{port}", "search"],
                                               env=env, capture_output=True, text=True, timeout=15)
 
-                    with patch.dict(os.environ, {"SSL_CERT_FILE": str(ca), "no_proxy": "*"}):
+                    keylog = root / "must-not-log-tls-keys"
+                    with patch.dict(os.environ, {"SSL_CERT_FILE": str(ca), "no_proxy": "*",
+                                                 "SSLKEYLOGFILE": str(keylog)}):
+                        mismatched = RemoteStore(f"https://localhost:{port}", token)
+                        try:
+                            mismatched.list_skills()
+                        except SkillstoreError:
+                            pass
+                        else:
+                            raise AssertionError("Python accepted a hostname missing from the certificate SAN")
+                        assert not requests
                         assert RemoteStore(f"https://127.0.0.1:{port}", token).list_skills() == []
+                        assert not keylog.exists()
                     trusted = search("127.0.0.1", ca)
                     assert trusted.returncode == 0, trusted.returncode
                     assert json.loads(trusted.stdout) == []

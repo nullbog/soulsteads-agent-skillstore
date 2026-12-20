@@ -777,7 +777,13 @@ mod tests {
         ));
         {
             let writer = fs::File::open(home.path().join(".lock")).unwrap();
-            rustix::fs::flock(&writer, FlockOperation::NonBlockingLockExclusive).unwrap();
+            // Parallel tests can fork while the writer is open. Unlock before
+            // closing so their inherited descriptor cannot hold the fixture lock.
+            let _writer = crate::platform::FlockGuard::acquire(
+                writer,
+                FlockOperation::NonBlockingLockExclusive,
+            )
+            .unwrap();
             assert!(matches!(
                 registry.release("demo", "1.2.3-rc.1"),
                 Err(RegistryError::Busy)
@@ -785,11 +791,14 @@ mod tests {
         }
         let journal = home.path().join(".transaction.json");
         fs::write(&journal, "{}").unwrap();
-        assert!(matches!(
-            registry.release("demo", "1.2.3-rc.1"),
-            Err(RegistryError::PendingTransaction)
-        ));
-        assert_eq!(fs::read_to_string(journal).unwrap(), "{}");
+        let error = registry.release("demo", "1.2.3-rc.1").unwrap_err();
+        assert!(
+            matches!(error, RegistryError::PendingTransaction),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_to_string(&journal).unwrap(), "{}");
+        fs::remove_file(journal).unwrap();
+        assert_eq!(registry.release("demo", "1.2.3-rc.1").unwrap(), record);
     }
 
     #[test]

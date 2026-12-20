@@ -596,6 +596,10 @@ def test_https_custom_trust_and_host_identity_before_bearer(scenario):
         keylog = certs / "must-not-log-tls-keys"
         trust = {"SSL_CERT_FILE": str(ca), "SSLKEYLOGFILE": str(keylog)}
         assert connector({**routed, "registry": alternate}, expect=1, additions=trust)["status"] == "registry_unavailable"
+        invalid = certs / "invalid.pem"
+        invalid.write_text("This is not a PEM certificate.\n")
+        bad_trust = {**trust, "SSL_CERT_FILE": str(invalid)}
+        assert connector(routed, expect=1, additions=bad_trust)["status"] == "registry_unavailable"
         assert witnessed == []
         previewed = connector(routed, additions=trust)
         confirmed = connector(choose(routed, previewed, "reviewed"), additions=trust)

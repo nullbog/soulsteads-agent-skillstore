@@ -474,8 +474,11 @@ def private_registry_tls_parity(cli: Path) -> None:
         def certificate(*args):
             subprocess.run([openssl, *args], check=True, capture_output=True, timeout=15)
 
+        # Distinct subjects keep the leaf from appearing self-issued on toolchains
+        # that omit key identifiers by default.
         certificate("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                    "-config", str(config), "-extensions", "ca", "-keyout", str(ca_key), "-out", str(ca))
+                    "-config", str(config), "-subj", "/CN=Skillstore parity CA", "-extensions", "ca",
+                    "-keyout", str(ca_key), "-out", str(ca))
         request = root / "registry.csr"
         certificate("req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", str(config),
                     "-keyout", str(key), "-out", str(request))

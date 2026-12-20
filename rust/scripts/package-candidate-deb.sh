@@ -32,8 +32,9 @@ roots=("$work/extracted/"*)
 payload=${roots[0]}
 version=$("$payload/bin/soulsteads-skillstore" --version)
 version=${version#skillstore-rust }
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-    fail 'candidate Debian packaging currently requires a numeric version'
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] ||
+    fail 'candidate Debian packaging requires a numeric or beta version'
+version=${version/-/\~}
 package=soulsteads-agent-skillstore-native-candidate
 file="$2/${package}_${version}_${architecture}.deb"
 [[ ! -e $file && ! -L $file ]] || fail 'package already exists; nothing was replaced'

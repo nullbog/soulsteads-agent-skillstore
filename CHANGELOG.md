@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- Publish verified Python wheel, source distribution, platform install archives,
+  and an architecture-independent Linux Debian package through GitHub Releases.
+- Add a native Bash installer and Homebrew packaging for the stable channel.
+- Include the standalone Bash quickstart and reviewed Skillstore management and
+  compatibility updates since 0.2.0.
+
+## Rust 0.2.0-beta.1
+
+- First opt-in GitHub prerelease for the native Skillstore preview.
+- Use `soulsteads-skillstore-rust` with a separate store during preview. The
+  stable Python commands, packages, and default download channel are preserved.
+
 ## 0.2.0 (proposed)
 
 No previous GitHub tag exists. This candidate covers the complete public default

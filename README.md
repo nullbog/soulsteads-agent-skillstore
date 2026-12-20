@@ -16,6 +16,9 @@ and preview changes before installing. Skillstore works on its own.
 without changing your agent’s setup. You’ll review a version, install it, and
 restore it from a backup. No model or agent account needed.
 
+To try the published release without a checkout, use the
+[Bash quickstart](docs/quickstart.md#try-a-disposable-registry-with-bash).
+
 Already installed? Start with [finding and installing a skill](docs/quickstart.md#quickstart).
 
 ## Guides

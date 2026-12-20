@@ -14,6 +14,43 @@ and its [quickstart](https://github.com/soulsteads/soulsteads-agent-skillstore/b
 The browser dashboard is available on `main` and is not included in v0.2.0.
 See [support and release checks](support.md) for platform and version details.
 
+## Try a disposable registry with Bash
+
+You can try the published release without a checkout or a running service.
+Use Python 3.11 or newer, `curl`, `uv`, and network access to GitHub and the
+Python package index.
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+```
+
+The script verifies the released v0.2.0 wheel's SHA-256, installs it and PyYAML
+into a private virtual environment, and submits, approves, and finds one sample
+skill version. It prints the temporary registry path and elapsed time. It
+leaves active skill roots and global packages alone. Remove the printed demo
+directory when you finish.
+
+If the canonical `soulsteads-skillstore` command is already on your PATH, use
+`bash install.sh --installed` to run the same demo without a download. See the
+[manual quickstart](#quickstart) to preview, install, and restore the skill.
+
+### Prepare or start a private Linux user service
+
+The same script can prepare a private local registry, a mode-0600 agent token
+file, and a systemd user unit. Add `--prepare-service` to write those files
+without contacting a service manager.
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --prepare-service)
+```
+
+Use `--service` to prepare and start the service on Linux when a systemd user
+manager is available and port 8765 is free. The service uses an authenticated
+JSON API on `127.0.0.1`. The published v0.2.0 wheel does not include the browser
+dashboard. The script prints the health URL and token file location. It
+refuses to overwrite an existing unit or service data directory. Stop an
+activated unit with `systemctl --user disable --now soulsteads-agent-skillstore.service`.
+
 ## Install from source
 
 Prefer Docker or Podman? See the [container deployment guide](containers.md).

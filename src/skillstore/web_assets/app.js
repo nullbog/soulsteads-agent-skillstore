@@ -37,6 +37,8 @@ function field(form, title, type, required = false, choices = [], selected) {
 function pre(value) {
   return el('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
+class RpcRejection extends Error {}
+
 async function rpc(active, method, params = {}) {
   if (session !== active) throw new Error('Disconnected.');
   const res = await fetch('/v1/rpc', {
@@ -44,9 +46,17 @@ async function rpc(active, method, params = {}) {
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${active.token}` },
     body: JSON.stringify({ method, params }), signal: active.controller.signal,
   });
-  if (res.status === 401 || res.status === 403) throw new Error('Access denied. Check your token and role.');
+  if (res.status === 401 || res.status === 403) {
+    throw new RpcRejection('Access denied. Check your token and role.');
+  }
   const data = await res.json();
-  if (!res.ok || !data.ok) throw new Error(data.message || `Request failed (${res.status}).`);
+  if (!res.ok || !data.ok) {
+    const message = data.message || `Request failed (${res.status}).`;
+    if (data.ok === false && [400, 404, 409, 413, 422].includes(res.status)) {
+      throw new RpcRejection(message);
+    }
+    throw new Error(message);
+  }
   return data.result;
 }
 function reset() {
@@ -251,13 +261,15 @@ function provenance(uri, revision) {
 
 function releaseUpload(view, active, current, status, revisionCounter) {
   action(view, 'Submit release candidate', [packageField, ['Release version', 'text', true],
-    ...provenanceFields, ['Changelog', 'textarea']], async ([file, version, uri, revision, changelog]) => {
+    ...provenanceFields, ['Changelog', 'textarea']], async ([file, version, uri, revision, changelog], {showError}) => {
     if (!current() || active.writing) return;
     active.writing = true;
     status.textContent = 'Submitting package…';
+    let started = false;
     try {
       const package_b64 = await encodePackage(file);
       if (!current()) return;
+      started = true;
       const result = await rpc(active, 'submit', { package_b64, version, changelog, ...provenance(uri, revision) });
       if (current()) {
         const refresh = navigate('catalog');
@@ -267,9 +279,17 @@ function releaseUpload(view, active, current, status, revisionCounter) {
           status.textContent = `${result.name} ${result.version} submitted for review. Select Include unreviewed to find it.`;
         }
       }
-    } catch (error) { if (current()) status.textContent = error.message; }
-    finally { active.writing = false; }
-  });
+    } catch (error) {
+      if (current()) {
+        status.textContent = '';
+        if (!started || error instanceof RpcRejection) {
+          showError(`Release candidate was not submitted: ${error.message}`);
+        } else {
+          showError(`Could not confirm submission for version ${version}. Check the catalog with Include unreviewed before retrying.`);
+        }
+      }
+    } finally { active.writing = false; }
+  }, 'primary', {errorId: 'release-upload-error'});
 }
 
 async function downloadBundle(active, current, method, params, filename, status) {
@@ -825,7 +845,7 @@ async function openTrackedReview(item) {
   }
 }
 
-function action(parent, label, fields, execute, tone = 'primary') {
+function action(parent, label, fields, execute, tone = 'primary', {errorId} = {}) {
   const details = el('details'), form = el('form', null, 'action');
   details.append(el('summary', label), form);
   const inputs = fields.map(spec => field(form, ...spec));
@@ -833,12 +853,30 @@ function action(parent, label, fields, execute, tone = 'primary') {
   for (const input of inputs) if (input.type === 'file') input.accept = '.tar.gz,.tgz';
   const confirm = field(form, 'Confirm this registry change', 'checkbox', true);
   const submit = el('button', label, tone);
+  let error;
+  if (errorId) {
+    error = el('p', null, 'action-error');
+    error.id = errorId;
+    error.role = 'alert';
+    error.tabIndex = -1;
+    error.hidden = true;
+    form.append(error);
+    submit.setAttribute('aria-describedby', errorId);
+    for (const input of inputs) if (input.type === 'file') input.setAttribute('aria-describedby', errorId);
+    form.addEventListener('change', () => { error.hidden = true; error.textContent = ''; });
+  }
+  const showError = text => {
+    error.textContent = text;
+    error.hidden = false;
+    if (document.activeElement === document.body || document.activeElement === submit) error.focus();
+  };
   form.append(submit); parent.append(details);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!confirm.checked || submit.disabled || !form.reportValidity()) return;
     submit.disabled = true;
-    try { await execute(inputs.map((input) => input.type === 'file' ? input.files[0] : input.value.trim())); }
+    if (error) { error.hidden = true; error.textContent = ''; }
+    try { await execute(inputs.map((input) => input.type === 'file' ? input.files[0] : input.value.trim()), {showError}); }
     finally { confirm.checked = false; submit.disabled = false; }
   });
   return () => confirm.checked || inputs.some((input, i) =>

@@ -206,6 +206,8 @@ dialog::backdrop { background: rgb(20 33 58 / 72%); }
 .release button { margin: 0 .35rem .35rem 0; }
 details { margin: .65rem 0; }
 summary { cursor: pointer; font-weight: 700; color: var(--ss-primary-hover); }
+.action-error { color: var(--ss-danger, #991b1b); font-weight: 600; }
+.action-error:focus { outline: 3px solid currentColor; outline-offset: 3px; }
 .action { border-left: 3px solid var(--ss-border); padding-left: .8rem; }
 pre {
   white-space: pre-wrap;

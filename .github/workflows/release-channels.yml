@@ -90,41 +90,58 @@ jobs:
           if-no-files-found: error
 
   collect:
-    if: github.event_name == 'workflow_dispatch'
     needs: package
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust"]' || format('["{0}"]', inputs.channel)) }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: release-${{ inputs.channel }}-*
+          pattern: release-${{ matrix.channel }}-*
           path: matrix
       - name: Verify exact asset set and construct checksums and Formula
         env:
           RELEASE_TAG: ${{ inputs.tag }}
-          RELEASE_CHANNEL: ${{ inputs.channel }}
-        run: python3 scripts/collect-release.py "$RELEASE_CHANNEL" "$RELEASE_TAG" matrix release-assets
+          RELEASE_CHANNEL: ${{ matrix.channel }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            RELEASE_TAG=$(python3 - "$RELEASE_CHANNEL" <<'PYTHON'
+          import sys, tomllib
+          stable = sys.argv[1] == "stable"
+          with open("pyproject.toml" if stable else "rust/Cargo.toml", "rb") as stream:
+              metadata = tomllib.load(stream)
+          print(("v" if stable else "rust-v") + metadata["project" if stable else "package"]["version"])
+          PYTHON
+            )
+          fi
+          python3 scripts/collect-release.py "$RELEASE_CHANNEL" "$RELEASE_TAG" matrix release-assets
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: verified-release-assets
+          name: verified-release-assets-${{ matrix.channel }}
           path: release-assets/
           if-no-files-found: error
 
   brew-smoke:
-    if: github.event_name == 'workflow_dispatch'
     needs: collect
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust"]' || format('["{0}"]', inputs.channel)) }}
     runs-on: ${{ matrix.runner }}
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: verified-release-assets
+          name: verified-release-assets-${{ matrix.channel }}
           path: release-assets
       - name: Install the checksum-pinned artifact via Homebrew
         shell: bash
@@ -147,14 +164,7 @@ jobs:
             eval "$("$brew_bin" shellenv)"
           fi
           brew --version
-          brew tap-new soulsteads-fixture/skillstore
-          formulas="$(brew --repository soulsteads-fixture/skillstore)/Formula"
-          formula=(release-assets/*.rb)
-          test "${#formula[@]}" = 1
-          sed -E "s|https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/[^/]+/|file://$PWD/release-assets/|" "${formula[0]}" > "$formulas/${formula[0]##*/}"
-          name=${formula[0]##*/}
-          brew install --formula "soulsteads-fixture/skillstore/${name%.rb}"
-          brew test "soulsteads-fixture/skillstore/${name%.rb}"
+          scripts/smoke-brew-release.sh release-assets "${{ matrix.channel }}"
 
   attach:
     if: github.event_name == 'workflow_dispatch' && inputs.attach
@@ -167,7 +177,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: verified-release-assets
+          name: verified-release-assets-${{ inputs.channel }}
           path: release-assets
       - name: Attach to the selected draft without replacing assets
         env:

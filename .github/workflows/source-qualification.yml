@@ -29,16 +29,18 @@ jobs:
           version: "0.11.28"
           enable-cache: false
 
-      - name: Time the standalone Bash quickstart
+      - name: Verify the standalone Bash quickstart
         env:
           QUICKSTART_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           QUICKSTART_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          export TMPDIR="$(mktemp -d "${RUNNER_TEMP%/}/quickstart-ci.XXXXXXXX")"
+          test "$(git rev-parse HEAD)" = "$CI_REVISION"
+          TMPDIR="$(mktemp -d "${RUNNER_TEMP%/}/quickstart-ci.XXXXXXXX")"
+          export TMPDIR
           started=$SECONDS
           bash -n install.sh
-          curl -fsSL --proto '=https' --proto-redir '=https' \
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
             "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" | bash
           elapsed=$((SECONDS - started))
           printf 'Release download to verified demo: %s seconds\n' "$elapsed"
@@ -46,20 +48,49 @@ jobs:
           demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
           test "${#demos[@]}" -eq 1
           test -d "${demos[0]}/registry"
-          cat install.sh | PATH="${demos[0]}/venv/bin:$PATH" bash -s -- --installed
+          PATH="${demos[0]}/venv/bin:$PATH" bash install.sh --installed
           demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
           test "${#demos[@]}" -eq 2
+
+      - name: Verify prepare-only and the authenticated loopback API
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CI_REVISION"
+          TMPDIR="$(mktemp -d "${RUNNER_TEMP%/}/quickstart-service.XXXXXXXX")"
+          export TMPDIR
           export XDG_DATA_HOME="$TMPDIR/data" XDG_CONFIG_HOME="$TMPDIR/config"
-          cat install.sh | bash -s -- --prepare-service
+          export SYSTEMCTL_MARKER="$TMPDIR/systemctl-called"
+          mkdir "$TMPDIR/bin"
+          cat > "$TMPDIR/bin/systemctl" <<'SYSTEMCTL'
+          #!/bin/sh
+          touch "$SYSTEMCTL_MARKER"
+          exit 97
+          SYSTEMCTL
+          chmod 700 "$TMPDIR/bin/systemctl"
+          export PATH="$TMPDIR/bin:$PATH"
+          bash install.sh --prepare-service
           work="$XDG_DATA_HOME/soulsteads-agent-skillstore"
           unit="$XDG_CONFIG_HOME/systemd/user/soulsteads-agent-skillstore.service"
+          test ! -e "$SYSTEMCTL_MARKER"
           test "$(stat -c '%a' "$work/local-agent.token")" = 600
           grep -F -- '"--host" "127.0.0.1" "--port" "8765" "--private-read"' "$unit"
+          sha256sum "$unit" "$work/local-agent.token" > "$TMPDIR/prepared.sha256"
+          if bash install.sh --prepare-service; then
+            printf '%s\n' 'A repeated prepare must refuse an existing service.' >&2
+            exit 1
+          fi
+          sha256sum --status -c "$TMPDIR/prepared.sha256"
+          test ! -e "$SYSTEMCTL_MARKER"
+          python3 -c 'import socket; s = socket.socket(); s.settimeout(1); assert s.connect_ex(("127.0.0.1", 8765)) != 0'
           "$work/venv/bin/soulsteads-skillstore" --store "$work/registry" \
             serve --host 127.0.0.1 --port 8765 --private-read &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
-          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 'http://127.0.0.1:8765/v1/health'
+          curl -q -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 25 'http://127.0.0.1:8765/v1/health'
+          if SKILLSTORE_TOKEN='' "$work/venv/bin/soulsteads-skillstore" --store 'http://127.0.0.1:8765' search; then
+            printf '%s\n' 'Private catalog search unexpectedly accepted an unauthenticated request.' >&2
+            exit 1
+          fi
           SKILLSTORE_TOKEN="$(cat "$work/local-agent.token")" "$work/venv/bin/soulsteads-skillstore" \
             --store 'http://127.0.0.1:8765' search
 
@@ -85,6 +116,10 @@ jobs:
             tests/test_service.py \
             tests/test_targets.py \
             tests/test_tracking.py \
+            tests/test_agent_sync.py \
+            tests/test_hermes_plugin.py \
+            tests/test_hermes_automatic_backup.py \
+            tests/test_skill_backup.py \
             tests/test_lifecycle.py \
             tests/test_issue_regressions.py \
             tests/test_git_remote.py \
@@ -134,6 +169,29 @@ jobs:
         with:
           version: "0.11.28"
           enable-cache: false
+      - name: Verify the standalone Bash quickstart
+        env:
+          QUICKSTART_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          QUICKSTART_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CI_REVISION"
+          TMPDIR="$(mktemp -d "${RUNNER_TEMP%/}/quickstart-ci.XXXXXXXX")"
+          export TMPDIR
+          started=$SECONDS
+          bash -n install.sh
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
+            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" | bash
+          elapsed=$((SECONDS - started))
+          printf 'Release download to verified demo: %s seconds\n' "$elapsed"
+          test "$elapsed" -lt 300
+          demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
+          test "${#demos[@]}" -eq 1
+          test -d "${demos[0]}/registry"
+          PATH="${demos[0]}/venv/bin:$PATH" bash install.sh --installed
+          demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
+          test "${#demos[@]}" -eq 2
+
       - name: Qualify installed wheel and sdist on macOS
         run: |
           set -euo pipefail

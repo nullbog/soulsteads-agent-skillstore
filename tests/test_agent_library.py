@@ -1,5 +1,6 @@
 """Exercise bearer identity and the tracked → approved lifecycle over real HTTP."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -44,6 +45,50 @@ def cli(store, *args, token=None):
                             env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
+
+
+def test_guarded_submission_serializes_versions_and_preserves_old_tuples(tmp_path):
+    root = tmp_path / 'registry'
+    LocalStore.init(root, ['reviewer'])
+    with running(root) as url:
+        owner, peer, reviewer = (
+            RemoteStore(url, add_token(root, name, role))
+            for name, role in [('alpha', 'agent'), ('peer', 'agent'), ('reviewer', 'human')]
+        )
+        save(owner, 'First')
+        save(owner, 'Second', base=1)
+        save(owner, 'Third', base=2)
+        save(peer, 'Other owner')
+
+        def submit(client, revision, version, **params):
+            return client._call('tracked_submit', name='test-skill', revision=revision, version=version, **params)
+
+        def guarded(revision):
+            try:
+                return submit(owner, revision, '1.0.0', guard_version=True)
+            except Conflict as error:
+                assert error.details == {'reason': 'review-version-conflict'}
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            original, = [ticket for ticket in pool.map(guarded, (1, 2)) if ticket]
+        losing_revision = 3 - original['revision']
+        other = submit(peer, 1, '1.0.0', guard_version=True)
+        assert other['owner'] == 'peer' and other['id'] != original['id']
+        with pytest.raises(PermissionDenied):
+            submit(peer, 1, '1.0.0', guard_version=True, owner='alpha')
+        with pytest.raises(UsageError, match='boolean'):
+            submit(owner, losing_revision, '1.0.0', guard_version=1)
+        with pytest.raises(NotFound):
+            submit(owner, 4, '1.0.0', guard_version=True)
+
+        legacy = submit(owner, losing_revision, '1.0.0')  # prior manual behavior
+        assert legacy['id'] != original['id']
+        assert guarded(losing_revision) == legacy
+        reviewed = reviewer._call('tracked_decide', id=original['id'], decision='reject')
+        assert guarded(original['revision']) == reviewed
+        assert not guarded(3)
+        assert {row['id'] for row in reviewer._call('tracked_reviews')} == {legacy['id'], other['id']}
 
 
 @pytest.fixture

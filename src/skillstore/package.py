@@ -22,6 +22,7 @@ import yaml
 from .errors import IntegrityError, UsageError, ValidationFailed
 
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 MAX_NAME = 64
 MAX_DESCRIPTION = 1024
 MAX_FILES = 500

@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import os
+from pathlib import Path
+import ssl
 import urllib.error
 import urllib.request
 import urllib.parse
@@ -17,6 +19,19 @@ from .store import LocalStore
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None  # Never forward a registry credential to a redirected host.
+
+
+def registry_tls_context() -> ssl.SSLContext:
+    # Require a subjectAltName and keep this context independent of ambient TLS key logging.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.hostname_checks_common_name = False
+    if bundle := os.environ.get("SSL_CERT_FILE"):
+        if not Path(bundle).is_absolute():
+            raise OSError("SSL_CERT_FILE must identify an absolute PEM CA bundle")
+        context.load_verify_locations(cafile=bundle)
+    else:
+        context.load_default_certs(ssl.Purpose.SERVER_AUTH)
+    return context
 
 
 class RemoteStore:
@@ -42,7 +57,10 @@ class RemoteStore:
             headers["Authorization"] = "Bearer " + self.token
         req = urllib.request.Request(self.url + "/v1/rpc", data=json.dumps({"method": method, "params": params}).encode(), headers=headers)
         try:
-            with urllib.request.build_opener(NoRedirect()).open(req, timeout=self.timeout) as resp:
+            handlers = [NoRedirect()]
+            if self.url.startswith("https://"):
+                handlers.append(urllib.request.HTTPSHandler(context=registry_tls_context()))
+            with urllib.request.build_opener(*handlers).open(req, timeout=self.timeout) as resp:
                 payload = json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             try:

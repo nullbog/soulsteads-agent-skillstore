@@ -213,8 +213,10 @@ class AgentLibrary:
             db.execute(f'INSERT INTO revisions ({_COLUMNS}, bundle) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', (*values, bundle))
             return dict(zip(_COLUMNS.split(', '), values))
 
-    def tracked_submit(self, name, revision, version, owner=None):
+    def tracked_submit(self, name, revision, version, owner=None, *, guard_version=False):
         owner, name, revision = self._owner(owner), _name(name), _revision(revision)
+        if type(guard_version) is not bool:
+            raise UsageError('guard_version must be a boolean')
         if not isinstance(version, str) or len(version) > 128 or not pkg.SEMVER_RE.fullmatch(version):
             raise UsageError('invalid global release version')
         pkg.parse_version(version)
@@ -224,6 +226,11 @@ class AgentLibrary:
             if existing:
                 return dict(existing)
             digest, _ = self._bundle(db, owner, name, revision)
+            if guard_version and db.execute('''SELECT 1 FROM submissions
+                WHERE owner=? AND name=? AND version=? AND revision<>? LIMIT 1''',
+                (owner, name, version, revision)).fetchone():
+                raise Conflict('this owner already submitted that version for another revision',
+                               reason='review-version-conflict')
             ticket = secrets.token_hex(16)
             db.execute('''INSERT INTO submissions (id, owner, name, revision, version, digest, submitted_by,
                 submitted_kind, submitted_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')''',
@@ -260,6 +267,18 @@ class AgentLibrary:
         with self._db() as db:
             row = self._submission(db, id)
             return self._submitted_bundle(db, row)
+
+    def tracked_review_instructions(self, id, digest):
+        self._reviewer()
+        if not isinstance(digest, str) or not pkg.DIGEST_RE.fullmatch(digest):
+            raise UsageError("invalid instructions digest")
+        with self._db() as db:
+            row = self._submission(db, id)
+            if row["digest"] != digest:
+                raise Conflict("the selected submission digest differs")
+            files = pkg.unpack(self._submitted_bundle(db, row))
+            return {"id": id, "name": row["name"], "version": row["version"], "revision": row["revision"],
+                    "digest": digest, "text": files["SKILL.md"][0].decode("utf-8")}
 
     def tracked_review_context(self, id):
         """Return a reviewer-only, verified summary and optional release diff.

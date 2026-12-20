@@ -98,6 +98,19 @@ def _require_tar_end(tar_data, offset, expanded):
             raise ValidationFailed('archive has unexpected data after its tar members')
 
 
+def _expand_tar(raw, tar_data):
+    raw.seek(0)
+    expanded = 0
+    with gzip.GzipFile(fileobj=raw, mode='rb') as gz:
+        while chunk := gz.read(_CHUNK):
+            expanded += len(chunk)
+            if expanded > _max_expanded_tar_bytes():
+                raise ValidationFailed('archive exceeds expanded size limit')
+            tar_data.write(chunk)
+    tar_data.seek(0)
+    return expanded
+
+
 def _write_staging(archive, members, output):
     parent, leaf = output.rsplit('/', 1)
     parent_fd = backup._open_absolute_directory(parent, 'recovery output parent')
@@ -158,20 +171,12 @@ def _restore_archive(source: str, sha256: str, output: str, *, private_source=Fa
             actual = backup._sha256_from_fd(raw.fileno())
             if actual != sha256.lower():
                 raise IntegrityError('archive SHA-256 does not match the expected digest')
-            raw.seek(0)
             with tempfile.TemporaryFile() as tar_data:
-                expanded = 0
                 try:
-                    with gzip.GzipFile(fileobj=raw, mode='rb') as gz:
-                        while chunk := gz.read(_CHUNK):
-                            expanded += len(chunk)
-                            if expanded > _max_expanded_tar_bytes():
-                                raise ValidationFailed('archive exceeds expanded size limit')
-                            tar_data.write(chunk)
+                    expanded = _expand_tar(raw, tar_data)
                     if not (backup._same_object(original, os.fstat(raw.fileno())) and
                             backup._same_object(original, os.stat(name, dir_fd=parent_fd, follow_symlinks=False))):
                         raise IntegrityError('archive changed while restoring')
-                    tar_data.seek(0)
                     with tarfile.open(fileobj=_TarReader(tar_data), mode='r:', errorlevel=2) as archive:
                         members, files = _inventory(archive, expanded)
                         _require_tar_end(tar_data, archive.offset, expanded)

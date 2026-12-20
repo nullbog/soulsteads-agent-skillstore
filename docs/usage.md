@@ -1,6 +1,8 @@
 # Operator guide
 
-Start with the [quickstart](../README.md#quickstart) for a disposable local
+**[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
+
+Start with the [quickstart](quickstart.md) for a disposable local
 registry and a first install. For tested versions, see [support](support.md).
 
 ## Choose the workflow before running a command
@@ -127,7 +129,9 @@ the normal CLI and private files, not `Environment=` values in the unit.
 Open the registry's HTTPS root URL and enter a Skillstore access token.
 
 - **Global catalog:** Search skills, inspect and compare releases, or download
-  a version. Submit a `.tar.gz` candidate for review. From a skill with a
+  a version. Open **Read skill instructions** on a reviewed release for the
+  reading view or **View SKILL.md source** for the exact source. Submit a
+  `.tar.gz` candidate for review. From a skill with a
   reviewed release, select a base version and propose an improvement. Source
   metadata is recorded in the registry: do not enter credentials in a source URI.
 - **Proposals:** Inspect the submitted change. An authorized reviewer can accept
@@ -137,14 +141,30 @@ Open the registry's HTTPS root URL and enter a Skillstore access token.
   operator can select an agent library. Save a package as a new private revision,
   inspect or download older revisions, restore an older revision as a new one,
   or submit a specific revision for review.
-- **Skill review:** An authorized human reviewer can download and decide the
-  submitted snapshot, without access to the agent's other private revisions.
+- **Skill review:** An authorized human reviewer can read, download, and
+  decide the submitted snapshot, including a first submission. The
+  instruction view reads the exact pinned package. The agent's other
+  private revisions stay outside this view.
 - **Administration:** Reviewers can work through pending catalog releases, open
   proposals, and submitted agent revisions in one queue. Use **Load more agent
   submissions** to continue through the queue. Search and counts cover only
   loaded agent submissions until the last page. Reviewers can also verify
   registry integrity and filter audit entries by subject (up to 100 per request).
 - **Activity** and **Registry:** Inspect recent events and verify registry integrity.
+
+The instruction reading view formats headings, lists, and code blocks. It
+treats HTML and links as literal text. Supporting files are available from
+the existing package download.
+
+If a release or proposal submission loses its response, keep the page open and
+select **Check submission status**. A confirmed receipt identifies the release
+or proposal already in the registry. If the check cannot confirm it, ask a
+registry operator to verify the earlier submission before retrying. Share the
+skill, release or base version, and when you submitted the package. A missing
+receipt can mean the write is still in progress. The browser keeps the retry
+hold for this connection, so check with the registry before resubmitting after
+a reload or reconnect. The browser can include a non-secret upload receipt in
+that submission's source metadata to find the exact record during recovery.
 
 The server enforces the same permissions as the CLI. Submission does not confer
 review rights. Each review decision requires explicit confirmation, and the
@@ -215,6 +235,9 @@ The catalog lists the latest reviewed release of each eligible skill. Its
 bound to that version; a still-reviewed older version can be read by its URI.
 The paginated `resources/list` includes every file of each eligible reviewed
 version, while `skills/list` shows the latest reviewed release of each skill.
+Both Python and Rust report AAC audio as `audio/aac` and SRT captions as
+`text/plain` in resource listings and reads. Compressed files retain their
+stored bytes.
 Clients receive a complete per-file SHA-256 manifest and fetch only the files
 they need. Pending and withdrawn packages are not served. Access is checked on
 every request. Only enable this on a registry where clients may read every
@@ -485,6 +508,17 @@ it in a private, consistent registry backup, with the registry quiesced or
 using SQLite's backup API for the database. Don't copy a running SQLite file
 alone or distribute the private library with catalog exports.
 
+## Back up an existing Hermes profile to a private registry
+
+Use the [initial Hermes backup connector](initial-hermes-backup.md) to preview
+an approved profile and save selected skills as private revision 1. It keeps
+existing history intact and does not enable ongoing synchronization.
+
+## Automatically save skill changes
+
+Enable private revision saves and optional pending review for enrolled Hermes
+or OpenClaw skills in the [Skillstore Sync plugin guide](automatic-skill-sync.md).
+
 ## Track skills from Git
 
 Keep each skill in a directory such as `skills/demo-skill/` with its own
@@ -690,6 +724,7 @@ plugins:
         executable: /opt/skillstore/bin/soulsteads-skillstore
         backup_dir: /path/to/private-backups
         agent_backup: false
+        auto_backup: false
 ```
 
 ```sh
@@ -701,6 +736,56 @@ The restore command creates a fresh recovery directory alongside backups; it
 never overwrites a live skill. To let the agent itself create backups, set
 `agent_backup: true` and reload the plugin. This exposes only the no-argument
 `skillstore_backup_skills` tool. Restore remains a terminal command.
+
+To keep backups automatically, give each opted-in profile a **separate** private
+`backup_dir`, set `auto_backup: true`, and reload the plugin. No model tool or
+MCP server is needed. The plugin checks the local profile skills after a
+successful, non-staged `skill_manage` call and after a real Curator run. A
+failed batch or dry run does not trigger a backup. On Hermes versions with
+plugin idle tasks, `reconcile` also checks on the first eligible maintenance
+pass and about hourly while Hermes is running and the profile has been idle
+for at least five minutes. This covers direct file edits and other changes the
+hooks do not see. Check that task with `hermes plugins idle-tasks skillstore-backup`.
+On versions without idle-task support, the hooks still work but there is no
+periodic check.
+
+Automatic backups use `hermes-auto-<SHA256>.tar.gz` in `backup_dir`. A check
+retains a new archive only for distinct contents, paths, and permission modes;
+timestamps and hidden entries directly under `skills/` do not count. An
+unchanged or previously saved tree reuses its verified archive, not a new
+history entry. Deleted skills remain recoverable from older archives; use the
+hash in the archive name with the same `restore` command. For an on-demand
+check with the same behavior, use the installed CLI:
+
+```sh
+soulsteads-skillstore backup-hermes --profile-root /path/to/hermes-profile \
+  --if-changed-to /path/to/private-backups
+```
+
+A hook checks synchronously, with a 30-second subprocess limit. Backup errors
+are logged and do not undo or fail a Hermes skill edit. Automatic backups need
+an atomic no-replace rename on the destination filesystem (supported on Linux
+and macOS); they refuse to publish if it is unavailable. Failed attempts can
+leave owner-only `.skillstore-auto-backup-*.partial` files. After three such
+files, stop backup writers and inspect the partials. Move aside only ordinary,
+single-link partials before retrying; do not remove verified archives.
+
+An archive made by an earlier hard-link-based build can still have an extra
+staging link, even if the partial was moved elsewhere on the same filesystem.
+Automatic backups refuse to reuse a multiply linked archive. With writers
+stopped, verify the final archive's SHA-256 against its name and confirm the
+suspected partial and final name are both regular, owner-private files with
+the same device and inode and exactly two links. If you want to retain the
+partial separately, copy it into a private directory as a new file and verify
+its digest; renaming it does not remove the link. Unlink **only the verified
+partial alias**, not the digest-named archive. Confirm the final archive now
+has one link and the same SHA-256 before trying again. If you cannot identify
+that extra link, preserve the files and investigate rather than guessing.
+
+This is best-effort local recovery, not an atomic snapshot across concurrent
+writers, an off-host backup, or a sync to the registry's private **Agent
+skills** library. Nothing is submitted to the shared catalog, and old backups
+are not pruned.
 
 ### Recover a managed target or registry
 

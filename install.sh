@@ -78,7 +78,7 @@ fi
 if [[ $mode != installed ]]; then
   asset='soulsteads_agent_skillstore-0.2.0-py3-none-any.whl'
   expected='b59bcdb402f39108e3a83d6ca9dfaf4763b3a448b1762f1762a7ac1e168159b9'
-  curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+  curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
     --connect-timeout 15 --max-time 90 \
     "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v0.2.0/$asset" \
     --output "$work/$asset"
@@ -106,6 +106,8 @@ if [[ $mode == service || $mode == prepare-service ]]; then
   printf 'Skillstore CLI: %s\n' "$cli"
   printf 'API: %s (health: %s/v1/health)\n' "$url" "$url"
   printf 'Private access token file: %s\n' "$token_file"
+  # Print a command the operator can run without reading the token here.
+  # shellcheck disable=SC2016
   printf 'Try: SKILLSTORE_TOKEN="$(cat %q)" %q --store %q search\n' "$token_file" "$cli" "$url"
   if [[ $mode == service ]]; then
     systemctl --user daemon-reload

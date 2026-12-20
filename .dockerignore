@@ -7,6 +7,7 @@
 !src/**
 !skills/**
 !plugins/**
+!integrations/openclaw/**
 
 # Keep local credentials and Python artifacts out even under source directories.
 **/.env

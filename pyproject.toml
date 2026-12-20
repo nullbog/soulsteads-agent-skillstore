@@ -27,9 +27,10 @@ packages = ["src/skillstore"]
 [tool.hatch.build.targets.wheel.force-include]
 "skills" = "skillstore/bundled_skills"
 "plugins" = "skillstore/hermes_plugins"
+"integrations/openclaw" = "skillstore/openclaw_plugins"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/.github"]
+exclude = ["/.github", "/rust"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

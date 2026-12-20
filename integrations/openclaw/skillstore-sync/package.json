@@ -1,0 +1,10 @@
+{
+  "name": "@soulsteads/openclaw-skillstore-sync",
+  "version": "0.1.0",
+  "description": "Save enrolled skill changes to a private Skillstore library.",
+  "type": "module",
+  "openclaw": {
+    "extensions": ["./index.js"]
+  },
+  "license": "Apache-2.0"
+}

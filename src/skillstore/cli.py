@@ -63,7 +63,9 @@ def parser():
     q = s.add_parser("validate"); q.add_argument("path")
     q = s.add_parser("backup-hermes", help="write a private, local skills-only archive")
     q.add_argument("--profile-root", required=True)
-    q.add_argument("--output", required=True)
+    outputs = q.add_mutually_exclusive_group(required=True)
+    outputs.add_argument("--output")
+    outputs.add_argument("--if-changed-to", help="keep distinct automatic archives in an existing private directory")
     q = s.add_parser("restore-hermes", help="verify and recover a backup into a new private directory")
     q.add_argument("archive")
     q.add_argument("--sha256", required=True)
@@ -143,6 +145,7 @@ def parser():
         if command == 'decide':
             q.add_argument('decision', choices=('approve', 'reject'))
             q.add_argument('--note', default='')
+    tracked.add_parser("bootstrap-hermes", help="one-shot preview, confirm, or readback on stdin")
     q=s.add_parser("revoke"); q.add_argument("name")
     q=s.add_parser("serve"); q.add_argument("--host", default="127.0.0.1"); q.add_argument("--port", type=int, default=8765); q.add_argument("--private-read", action="store_true")
     q = s.add_parser("service", help="render or install a listener service definition")
@@ -168,7 +171,9 @@ def execute(a):
     if c == "target":
         return plan_target(a.harness, a.scope, a.root)
     if c == "backup-hermes":
-        from .backup import backup_hermes
+        from .backup import backup_hermes, backup_hermes_if_changed
+        if a.if_changed_to is not None:
+            return backup_hermes_if_changed(a.profile_root, a.if_changed_to)
         return backup_hermes(a.profile_root, a.output)
     if c == "restore-hermes":
         from .restore import restore_hermes
@@ -311,7 +316,15 @@ def execute_tracked(store, args):
 
 def main():
     try:
-        result=execute(parser().parse_args())
+        argv = sys.argv[1:]
+        if argv[:2] == ["tracked", "bootstrap-hermes"]:
+            from .bootstrap_hermes import main as bootstrap
+            return bootstrap(argv)
+        arguments = parser().parse_args()
+        if arguments.command == "tracked" and arguments.tracked_command == "bootstrap-hermes":
+            from .bootstrap_hermes import main as bootstrap
+            return bootstrap(argv)
+        result=execute(arguments)
         if result is not None: print(json.dumps(result,indent=2))
     except SkillstoreError as exc:
         print(json.dumps(exc.to_dict()),file=sys.stderr);return exc.exit_code

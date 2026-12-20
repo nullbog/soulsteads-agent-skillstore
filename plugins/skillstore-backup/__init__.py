@@ -1,6 +1,7 @@
 """Native Hermes adapter for Skillstore's local backup and restore commands."""
 
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,8 @@ import uuid
 from hermes_constants import get_hermes_home
 
 _TOOL = 'skillstore_backup_skills'
+_LOG = logging.getLogger(__name__)
+_BACKUP_FAILURE = 'Automatic Skillstore backup failed; check the executable, destination, and skills tree.'
 _ARCHIVE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.tar\.gz\Z')
 
 
@@ -29,6 +32,8 @@ def _run(ctx, action, archive=None, digest=None):
     if action == 'backup':
         args = ['backup-hermes', '--profile-root', str(profile), '--output',
                 str(directory / f'hermes-skills-{uuid.uuid4().hex}.tar.gz')]
+    elif action == 'auto':
+        args = ['backup-hermes', '--profile-root', str(profile), '--if-changed-to', str(directory)]
     else:
         if not isinstance(archive, str) or not _ARCHIVE.fullmatch(archive):
             raise ValueError('provide an archive basename from the configured backup directory')
@@ -37,7 +42,7 @@ def _run(ctx, action, archive=None, digest=None):
     env = {key: value for key, value in os.environ.items()
            if key in {'HOME', 'PATH', 'LANG', 'TMPDIR'} or key.startswith('LC_')}
     result = subprocess.run([str(executable), *args], stdin=subprocess.DEVNULL, env=env,
-                            text=True, capture_output=True, timeout=180)
+                            text=True, capture_output=True, timeout=30 if action == 'auto' else 180)
     if result.returncode:
         try:
             message = json.loads(result.stderr).get('message', 'no receipt returned')
@@ -45,6 +50,50 @@ def _run(ctx, action, archive=None, digest=None):
             message = 'no receipt returned; verify the installed Skillstore version and settings'
         raise ValueError(f'Skillstore {action} failed: {message}')
     return json.loads(result.stdout)
+
+
+def _register_automatic_backup(ctx):
+    def reconcile(_run_info=None):
+        try:
+            receipt = _run(ctx, 'auto')
+            if not isinstance(receipt, dict) or type(receipt.get('created')) is not bool:
+                raise ValueError('invalid automatic backup receipt')
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            # Do not log skill content, tool arguments, paths, or subprocess output.
+            raise ValueError(_BACKUP_FAILURE) from None
+        return ('Created a private skills backup.' if receipt['created']
+                else 'Private skills backup is unchanged.')
+
+    def observe():
+        try:
+            reconcile()
+        except ValueError as exc:
+            _LOG.warning('%s', exc)
+
+    def after_tool(tool_name, result, status=None, **_kwargs):
+        if tool_name != 'skill_manage' or status not in (None, 'ok'):
+            return
+        try:
+            data = json.loads(result) if isinstance(result, str) else result
+        except ValueError:
+            return
+        # A per-skill lifecycle notification can fire before a batch rolls back.
+        # Only reconcile after the native tool reports a settled mutation.
+        if (isinstance(data, dict) and data.get('success') is True
+                and 'error' not in data and data.get('staged', False) is False):
+            observe()
+
+    def after_curator(dry_run=None, **_kwargs):
+        if dry_run is False:
+            observe()
+
+    ctx.register_hook('post_tool_call', after_tool)
+    ctx.register_hook('post_curator_run', after_curator)
+    register_idle_task = getattr(ctx, 'register_idle_task', None)
+    if callable(register_idle_task):
+        register_idle_task('reconcile', reconcile, interval_hours=1, min_idle_hours=5 / 60, first_run='immediate')
+    else:
+        _LOG.warning('Skillstore periodic reconciliation requires Hermes plugin idle-task support.')
 
 
 def _setup(parser):
@@ -75,6 +124,8 @@ def register(ctx):
 
     ctx.register_cli_command(name='skillstore-backup', help='Back up or recover Hermes skills',
                              setup_fn=_setup, handler_fn=cli)
+    if ctx.get_config('auto_backup', False) is True:
+        _register_automatic_backup(ctx)
     if ctx.get_config('agent_backup', False) is True:
         ctx.register_tool(name=_TOOL, toolset='skillstore-backup', handler=backup, schema={
             'name': _TOOL,

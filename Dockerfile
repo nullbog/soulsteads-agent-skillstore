@@ -4,6 +4,7 @@ COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src/ src/
 COPY skills/ skills/
 COPY plugins/ plugins/
+COPY integrations/openclaw/ integrations/openclaw/
 RUN python -m venv /opt/skillstore \
     && /opt/skillstore/bin/pip install --no-cache-dir PyYAML==6.0.3 .
 

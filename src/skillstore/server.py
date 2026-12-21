@@ -12,7 +12,9 @@ import base64
 import hashlib
 import json
 import secrets
+import signal
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -95,6 +97,14 @@ def load_tokens(store_root: Path) -> dict:
     return read_json(path) if path.is_file() else {}
 
 
+def access_actor(store: LocalStore, digest: str) -> dict | None:
+    entry = load_tokens(store.root).get(digest)
+    if not entry:
+        return None
+    return {"actor": entry["actor"], "kind": entry["kind"], "authenticated": True,
+            'tracked_operator': entry.get('tracked_operator') is True}
+
+
 def add_token(store_root: Path, actor: str, kind: str = "human", *, tracked_operator=False) -> str:
     """Create an access token. Only its SHA-256 is stored; the value is shown once."""
     if kind not in ("human", "agent", "service"):
@@ -127,9 +137,9 @@ def revoke_tokens(store_root: Path, actor: str) -> int:
 # ---------------------------------------------------------------- dispatch
 
 
-def dispatch(store: LocalStore, method: str, params: dict, actor: dict | None):
+def dispatch(store: LocalStore, method: str, params: dict, actor: dict | None, *, tracked_authority=None):
     if method in TRACKED_METHODS:
-        library = AgentLibrary(store, actor)
+        library = AgentLibrary(store, actor, authority=tracked_authority)
         if set(params) - set(TRACKED_METHODS[method]):
             raise UsageError(f'unknown parameters for {method}')
         try:
@@ -172,14 +182,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self.quiet:
             sys.stderr.write("%s %s\n" % (now(), fmt % args))
 
-    def _send(self, status: int, payload: dict) -> None:
-        body = json.dumps(payload).encode()
+    def _send(self, status: int, payload: dict | None, *, headers=()) -> None:
+        body = json.dumps(payload).encode() if payload is not None else b''
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        if payload is not None:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        if body:
+            self.wfile.write(body)
 
     def _actor(self) -> dict | None:
         header = self.headers.get("Authorization", "")
@@ -187,11 +201,10 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if not header.startswith("Bearer "):
             raise PermissionDenied("unsupported Authorization scheme")
-        entry = load_tokens(self.store.root).get(_hash(header[7:].strip()))
-        if not entry:
+        actor = access_actor(self.store, _hash(header[7:].strip()))
+        if actor is None:
             raise PermissionDenied("unknown or revoked access token")
-        return {"actor": entry["actor"], "kind": entry["kind"], "authenticated": True,
-                'tracked_operator': entry.get('tracked_operator') is True}
+        return actor
 
     def do_GET(self):
         from . import web
@@ -199,6 +212,9 @@ class Handler(BaseHTTPRequestHandler):
         if asset := web.ASSETS.get(self.path):
             filename, content_type = asset
             body = (web.ROOT / filename).read_bytes()
+            launch = getattr(self.server, 'manager_launch', None)
+            if self.path == '/' and launch is not None and launch.advertised(self):
+                body = body.replace(b'<body>', b'<body data-manager-session>', 1)
             self.send_response(200)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -214,6 +230,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "error": "not_found", "message": "use POST /v1/rpc"})
 
     def do_POST(self):
+        launch = getattr(self.server, 'manager_launch', None)
+        if launch is not None and self.path in launch.browser_paths:
+            launch.browser_post(self)
+            return
         try:
             if self.path != "/v1/rpc":
                 raise NotFound("use POST /v1/rpc")
@@ -244,11 +264,29 @@ def make_server(store_root: str, host: str = "127.0.0.1", port: int = 0, require
 
 
 def serve(store_root: str, host: str, port: int, require_token_for_read: bool = False) -> None:
-    httpd = make_server(store_root, host, port, require_token_for_read)
-    sys.stderr.write(f"skillstore serving {Path(store_root).resolve()} on http://{host}:{httpd.server_address[1]}\n")
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        httpd.server_close()
+    from . import manager_launch
+
+    config = manager_launch.configuration(host, port)
+    with make_server(store_root, host, port, require_token_for_read) as httpd:
+        launch = previous_sigterm = None
+        try:
+            if config is not None:
+                if threading.current_thread() is threading.main_thread():
+                    def terminate(_signal, _frame):
+                        raise KeyboardInterrupt
+
+                    previous_sigterm = signal.signal(signal.SIGTERM, terminate)
+                launch = manager_launch.start(httpd, httpd.RequestHandlerClass.store, config)
+                httpd.manager_launch = launch[0]
+            sys.stderr.write(f"skillstore serving {Path(store_root).resolve()} on http://{host}:{httpd.server_address[1]}\n")
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if launch is not None:
+                listener, worker = launch
+                listener.shutdown()
+                worker.join()
+                listener.server_close()
+            if previous_sigterm is not None:
+                signal.signal(signal.SIGTERM, previous_sigterm)

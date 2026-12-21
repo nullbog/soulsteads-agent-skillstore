@@ -177,6 +177,54 @@ If your HTTPS reverse proxy restricts requests by path, forward exact matches
 for `/`, `/ui/app.js`, `/ui/app.css`, and `/ui/favicon.svg` alongside the existing
 RPC and health paths. Keep the existing network restrictions and authentication.
 
+#### Open from Manager using Vault (stable Python on Linux)
+
+This is off by default. Enable it only for a trusted local registry and a
+Manager running on the same host and under the same OS user. Use two distinct
+origins of the form `http://127.0.0.1:PORT` with explicit non-default ports; do
+not use `localhost`, a proxy, a tunnel, a public listener, or a remote machine.
+The Rust preview remains manual: do not configure a Vault launch binding for it.
+
+Create a dedicated mode-`0700` directory for the socket, owned by the service
+UID. Configure the absolute, non-symlinked path through trusted directory
+ancestors. For example, with Manager on port 8044:
+
+```sh
+# XDG_RUNTIME_DIR must already be a trusted absolute runtime directory.
+install -d -m 700 "$XDG_RUNTIME_DIR/skillstore"
+export SOULSTEADS_SKILLSTORE_DASHBOARD_MANAGER_ORIGIN=http://127.0.0.1:8044
+export SOULSTEADS_SKILLSTORE_DASHBOARD_LAUNCH_SOCKET="$XDG_RUNTIME_DIR/skillstore/launch.sock"
+soulsteads-skillstore --store /absolute/registry serve --host 127.0.0.1 --port 8765 --private-read
+```
+
+Configure Manager's Skillstore binding for `http://127.0.0.1:8765/`, the same
+socket pathname, and the exact native registry access key selected from unlocked
+Vault. The two Skillstore environment values are configuration, not secrets.
+With only one setting, an invalid origin or path, or an occupied socket name,
+startup fails closed. Normal shutdown removes its own socket; after an abnormal
+stop, confirm the service has exited before removing a leftover socket. Unset
+both settings and restart to disable launch without disabling manual sign-in.
+
+Manager sends `POST /login/manager/issue` over the mode-`0600` Unix socket using
+HTTP/1.1, the exact dashboard `Host`, no `Origin`, a blank body, and the registry
+key as a Bearer credential. There is no TCP issuance endpoint. A successful
+issuer returns `200` with only `{"ticket":"…"}` (43 URL-safe ASCII characters).
+Up to 32 issued tickets are retained in memory; each is single-use and expires
+after 20 seconds. The browser sends only the ticket as a form-urlencoded `ticket`
+field to `POST /login/manager/redeem`. Only the configured Manager origin gets
+credentialed CORS; success is `204` with a host-only, Secure, HttpOnly,
+SameSite=Strict cookie limited to `/login/manager/`. Browser cookies do not
+isolate ports, so this is a trusted loopback setup, not a boundary against
+hostile local services. The reusable registry key is not sent to the browser.
+
+Manager sessions last up to eight hours and do not survive a restart. They use
+the original key's identity and existing registry grants: a non-reviewer does
+not gain review or operator access, and an agent keeps its own library scope.
+Redeeming and using a session rechecks the original key and grants; revoking or
+rotating the old key stops further use without waiting for cookie expiry. Use
+**Disconnect** to end the session. The dashboard's cookie-only API is separate
+from `/v1/rpc`; normal manual access-token entry, CLI and MCP are unchanged.
+
 ## MCP
 
 For MCP, launch `soulsteads-skillstore --store PATH_OR_URL mcp --target SKILLS_DIRECTORY`

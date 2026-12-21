@@ -27,6 +27,7 @@ import secrets
 import shutil
 import stat
 import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -92,6 +93,7 @@ class LocalStore:
         if not (self.root / "store.json").is_file():
             raise NotFound(f"no skill store at {self.root} (run 'skillstore store init {self.root}')")
         self.location = str(self.root)
+        self._lock_state = threading.local()
         with self._lock():
             pass  # Finish any durable metadata transaction left by a failed process.
 
@@ -123,12 +125,19 @@ class LocalStore:
 
     @contextlib.contextmanager
     def _lock(self):
+        # A dashboard request can hold this same registry lock while delegating
+        # to a native operation. Never inherit the lock across threads or stores.
+        if getattr(self._lock_state, 'held', False):
+            yield
+            return
         with open(self.root / ".lock", "a+") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             try:
                 self._recover()
+                self._lock_state.held = True
                 yield
             finally:
+                self._lock_state.held = False
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
     def config(self) -> dict:

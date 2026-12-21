@@ -7,7 +7,7 @@ import re
 import secrets
 import sqlite3
 import stat
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 
 from . import package as pkg
 from .errors import Conflict, IntegrityError, NotFound, PermissionDenied, UsageError
@@ -60,11 +60,12 @@ def _private(path, predicate):
 
 
 class AgentLibrary:
-    def __init__(self, store, actor):
+    def __init__(self, store, actor, *, authority=None):
         if not actor or actor.get('authenticated') is not True:
             raise PermissionDenied('agent library requires a bearer token')
         self.store = store
         self.actor = actor
+        self._authority = authority or nullcontext
         self.path = store.root / 'agent-library' / 'library.sqlite3'
 
     @property
@@ -95,7 +96,8 @@ class AgentLibrary:
         except FileNotFoundError:
             if write:
                 raise
-            yield None
+            with self._authority():
+                yield None
             return
         if write:
             try:
@@ -110,7 +112,8 @@ class AgentLibrary:
         except FileNotFoundError:
             if write:
                 raise
-            yield None
+            with self._authority():
+                yield None
             return
         for suffix in ('-journal', '-wal', '-shm'):
             try:
@@ -118,20 +121,23 @@ class AgentLibrary:
             except FileNotFoundError:
                 pass
         # SQLite may need to recover a hot journal, but logical reads do not initialize data.
-        with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True)) as db, db:
+        with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True)) as db:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
-            ident = db.execute('PRAGMA application_id').fetchone()[0]
-            version = db.execute('PRAGMA user_version').fetchone()[0]
-            if (ident, version) == (0, 0) and not db.execute('SELECT 1 FROM sqlite_schema').fetchone():
-                if not write:
-                    yield None
-                    return
-                self._init_db(db)
-            elif (ident, version) != (_APP_ID, 1):
-                raise IntegrityError('unrecognized private agent-library database')
-            yield db
+            # Keep SQLite-before-registry lock order and commit while the
+            # browser lease still holds the registry authority guard.
+            with self._authority(), db:
+                ident = db.execute('PRAGMA application_id').fetchone()[0]
+                version = db.execute('PRAGMA user_version').fetchone()[0]
+                if (ident, version) == (0, 0) and not db.execute('SELECT 1 FROM sqlite_schema').fetchone():
+                    if not write:
+                        yield None
+                        return
+                    self._init_db(db)
+                elif (ident, version) != (_APP_ID, 1):
+                    raise IntegrityError('unrecognized private agent-library database')
+                yield db
 
     @staticmethod
     def _init_db(db):

@@ -113,13 +113,30 @@ function revealPackageError(input, feedback, focused) {
 function pre(value) {
   return el('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
+function managerRequest(action, active, payload = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (active.selector) headers['X-Skillstore-Session'] = active.selector;
+  return fetch(`/login/manager/session/${action}`, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    headers, body: JSON.stringify(payload), signal: active.controller.signal,
+  });
+}
 async function rpc(active, method, params = {}) {
   if (session !== active) throw new Error('Disconnected.');
-  const res = await fetch('/v1/rpc', {
+  const res = active.selector ? await managerRequest('rpc', active, { method, params }) : await fetch('/v1/rpc', {
     method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${active.token}` },
     body: JSON.stringify({ method, params }), signal: active.controller.signal,
   });
+  if (active.selector && res.status === 401) {
+    const message = 'Manager session ended. Reopen Skillstore from Manager or enter an access token.';
+    if (session === active) {
+      reset();
+      $('status').textContent = message;
+      $('token').focus();
+    }
+    throw new RegistryRejection(message);
+  }
   if (res.status === 401 || res.status === 403) throw new RegistryRejection('Access denied. Check your token and role.');
   const data = await res.json();
   if (!res.ok || !data.ok) {
@@ -153,6 +170,9 @@ $('connect').addEventListener('submit', async (e) => {
     $('token').focus();
     return;
   }
+  await connect(token);
+});
+async function connect(token) {
   const focusInConnect = () => document.activeElement === document.body
     || $('connect-panel').contains(document.activeElement);
   const active = { token, controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false },
@@ -163,6 +183,17 @@ $('connect').addEventListener('submit', async (e) => {
   $('submit').disabled = true;
   $('status').textContent = 'Connecting…';
   try {
+    if (token === undefined) {
+      const res = await managerRequest('connect', active);
+      if (session !== active) return;
+      if (res.status === 401) { reset(); return; }
+      if (!res.ok) throw new Error('Manager session unavailable. Enter an access token to connect manually.');
+      const { session: selector } = await res.json();
+      if (typeof selector !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(selector)) {
+        throw new Error('Manager session unavailable. Enter an access token to connect manually.');
+      }
+      active.selector = selector;
+    }
     active.info = await rpc(active, 'info');
     active.tracked = await rpc(active, 'tracked_access');
     if (session !== active) return;
@@ -182,8 +213,24 @@ $('connect').addEventListener('submit', async (e) => {
       if (moveFocus) $('token').focus();
     }
   }
+}
+$('disconnect').addEventListener('click', async () => {
+  const active = session, control = $('disconnect');
+  if (control.disabled) return;
+  if (active?.selector) {
+    control.disabled = true;
+    try {
+      const res = await managerRequest('logout', active);
+      if (res.status !== 204 && res.status !== 401) throw new Error('Disconnect was not confirmed.');
+    } catch {
+      if (session === active) $('status').textContent = 'Disconnect was not confirmed. Try again.';
+      return;
+    } finally {
+      control.disabled = false;
+    }
+  }
+  if (session === active) { reset(); $('token').focus(); }
 });
-$('disconnect').addEventListener('click', () => { reset(); $('token').focus(); });
 function mayCloseDetail() {
   if (session?.writing) return false;
   const draft = hasProposalDraft?.();
@@ -1580,3 +1627,5 @@ async function openDetail(catalog, item, targetVersion = null) {
 }
 $('detail').addEventListener('cancel', (e) => { if (session?.writing) e.preventDefault(); });
 reset();
+// Only stable Python's configured and admitted listener stamps this capability.
+if (document.body.hasAttribute('data-manager-session')) connect();

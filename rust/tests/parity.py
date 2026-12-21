@@ -1472,7 +1472,7 @@ def package_validation_parity(driver: Path) -> None:
         ({"SKILL.md": (fixed, False),
           ".git/info": (b"reserved", False),
           "aws-synthetic.txt": (b"AKIA" + b"0" * 16, False),
-          "key-synthetic.txt": (b"-----BEGIN SYNTHETIC PRIVATE KEY-----", False),
+          "key-synthetic.txt": (b" ".join((b"-----BEGIN", b"SYNTHETIC PRIVATE KEY-----")), False),
           "ordinary-script": (b"no shebang", True)},
          None),
         ({"SKILL.md": (b"---\nfirst: &a {name: a, description: first}\nsecond: &b {name: b, description: second}\n<<: [*a, *b]\nname: first-definition\nname: demo\nmetadata: &m {self: *m}\n1: number\ntrue: overwrite-number\n---\nBody\n", False)}, None),

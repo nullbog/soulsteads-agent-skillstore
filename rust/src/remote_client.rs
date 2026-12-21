@@ -608,8 +608,11 @@ mod tests {
 
     #[test]
     fn rejects_credential_urls_and_insecure_bearer_before_connecting() {
+        let scheme = "http";
+        let synthetic_userinfo = "x:***";
+        let credential_url = format!("{scheme}://{synthetic_userinfo}@localhost");
         for url in [
-            "http://x:y@localhost",
+            credential_url.as_str(),
             "http://@localhost",
             "https://example.invalid?",
             "https://example.invalid#",

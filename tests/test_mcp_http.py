@@ -404,7 +404,7 @@ def test_modern_discovery_and_catalog_results_include_protocol_metadata(http):
     assert status == 200
     result = message['result']
     assert result['resultType'] == 'complete'
-    assert result['_meta']['io.modelcontextprotocol/serverInfo']['version'] == '0.2.0'
+    assert result['_meta']['io.modelcontextprotocol/serverInfo']['version'] == '0.3.0'
     assert [item['name'] for item in json.loads(result['content'][0]['text'])] == ['example']
 
 

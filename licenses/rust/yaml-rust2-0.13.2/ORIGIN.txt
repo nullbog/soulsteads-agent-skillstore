@@ -1,0 +1,4 @@
+The yaml-rust2 0.13.2 registry archive declares MIT OR Apache-2.0 but omits the license files.
+These are the exact files from its upstream v0.13.2 commit 9e837cf162ea7869608b27eaf82ecbb656baebe8.
+
+https://github.com/Ethiraric/yaml-rust2/tree/9e837cf162ea7869608b27eaf82ecbb656baebe8

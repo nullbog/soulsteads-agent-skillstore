@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   build:
+    # The dual-channel workflow stages new tags on a draft before publication.
+    if: github.event_name == 'pull_request' || github.event.release.tag_name == 'v0.2.0'
     name: Build and verify release assets
     runs-on: ubuntu-24.04
     timeout-minutes: 15

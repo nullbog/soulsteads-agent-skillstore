@@ -1,0 +1,223 @@
+name: Skillstore release channels
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - 'rust/Cargo.lock'
+      - 'rust/Cargo.toml'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
+      - 'rust/rust-toolchain'
+      - 'rust/rust-toolchain.toml'
+      - '.github/workflows/release-channels.yml'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        type: choice
+        options: [stable, rust]
+        required: true
+      tag:
+        description: Existing release tag (must match the selected checkout and version)
+        type: string
+        required: true
+      attach:
+        description: Attach validated assets to an existing draft
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ${{ matrix.runner }}
+    if: github.event_name != 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust"]' || github.event_name == 'push' && '["rust"]' || format('["{0}"]', inputs.channel)) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@6b9c6063abd6010835644d4c2e1bef4cf5cd0fca
+        with:
+          enable-cache: false
+      - name: Cache locked Rust release dependencies
+        if: matrix.channel == 'rust'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: release-native-${{ matrix.runner }}-${{ hashFiles('rust/Cargo.lock') }}
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Verify the selected tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+        run: |
+          [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
+          python3 - "$RELEASE_CHANNEL" "$RELEASE_TAG" <<'PY'
+          import sys, tomllib
+          channel, tag = sys.argv[1:]
+          stable = channel == "stable"
+          with open("pyproject.toml" if stable else "rust/Cargo.toml", "rb") as stream:
+              metadata = tomllib.load(stream)
+          expected = ("v" if stable else "rust-v") + metadata["project" if stable else "package"]["version"]
+          if tag != expected:
+              raise SystemExit("tag does not match the selected package version")
+          PY
+      - name: Check offline draft attachment recovery
+        if: matrix.runner == 'ubuntu-24.04' && matrix.channel == 'stable'
+        run: |
+          python3 -B tests/test_release_attachment.py
+          python3 -B tests/test_release_installer.py
+      - name: Hosted package and actual installation smoke
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            uv pip install --python /usr/bin/python3 --target "$RUNNER_TEMP/deb-smoke-site" 'PyYAML==6.0.3'
+            export SMOKE_PYTHONPATH="$RUNNER_TEMP/deb-smoke-site"
+          fi
+          scripts/package-release.sh "$CHANNEL" dist
+          scripts/smoke-release.sh "$CHANNEL" dist
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get install --yes "$PWD"/dist/*.deb
+            if [[ "$CHANNEL" == stable ]]; then
+              /usr/bin/soulsteads-skillstore --help >/dev/null
+              if [[ "$(uname -m)" == aarch64 ]]; then rm -- dist/*.deb; fi
+            else
+              /usr/bin/soulsteads-skillstore-rust --help >/dev/null
+              test ! -e /usr/bin/soulsteads-skillstore
+              scripts/build-deb.sh --out-dir "$RUNNER_TEMP/stable-coexistence"
+              sudo apt-get install --yes "$RUNNER_TEMP"/stable-coexistence/*.deb
+              /usr/bin/soulsteads-skillstore --help >/dev/null
+              /usr/bin/skillstore --help >/dev/null
+              /usr/bin/soulsteads-skillstore-rust --version
+            fi
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-${{ matrix.channel }}-${{ matrix.runner }}
+          path: dist/
+          if-no-files-found: error
+
+  collect:
+    if: github.event_name != 'push'
+    needs: package
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust"]' || format('["{0}"]', inputs.channel)) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: release-${{ matrix.channel }}-*
+          path: matrix
+      - name: Verify exact asset set and construct checksums and Formula
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_CHANNEL: ${{ matrix.channel }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            RELEASE_TAG=$(python3 - "$RELEASE_CHANNEL" <<'PYTHON'
+          import sys, tomllib
+          stable = sys.argv[1] == "stable"
+          with open("pyproject.toml" if stable else "rust/Cargo.toml", "rb") as stream:
+              metadata = tomllib.load(stream)
+          print(("v" if stable else "rust-v") + metadata["project" if stable else "package"]["version"])
+          PYTHON
+            )
+          fi
+          python3 scripts/collect-release.py "$RELEASE_CHANNEL" "$RELEASE_TAG" matrix release-assets
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-release-assets-${{ matrix.channel }}
+          path: release-assets/
+          if-no-files-found: error
+
+  brew-smoke:
+    if: github.event_name != 'push'
+    needs: collect
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust"]' || format('["{0}"]', inputs.channel)) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-release-assets-${{ matrix.channel }}
+          path: release-assets
+      - name: Install the checksum-pinned artifact via Homebrew
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_ANALYTICS: '1'
+        run: |
+          if ! command -v brew >/dev/null; then
+            brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
+            if [[ ! -x "$brew_bin" ]]; then
+              [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == ARM64 ]]
+              installer="$RUNNER_TEMP/homebrew-install.sh"
+              curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 60 \
+                https://raw.githubusercontent.com/Homebrew/install/6e00322e1cb8d4a9f048a35857771ab8a3f4eb00/install.sh -o "$installer"
+              printf '%s  %s\n' 1a3e980f037257256f665a6dd3a67091d6f760e62459ea73c1bbd2e454c6530b "$installer" | sha256sum --strict --check
+              sudo apt-get update
+              sudo apt-get install --yes build-essential procps curl file git
+              NONINTERACTIVE=1 bash "$installer"
+            fi
+            eval "$("$brew_bin" shellenv)"
+          fi
+          brew --version
+          scripts/smoke-brew-release.sh release-assets "${{ matrix.channel }}"
+
+  attach:
+    if: github.event_name == 'workflow_dispatch' && inputs.attach
+    needs: brew-smoke
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: skillstore-release-${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-release-assets-${{ inputs.channel }}
+          path: release-assets
+      - name: Attach to the selected draft without replacing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]]
+          refs=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_REF" "$GITHUB_REF^{}")
+          direct=$(awk -v ref="$GITHUB_REF" '$2 == ref {print $1}' <<<"$refs")
+          peeled=$(awk -v ref="$GITHUB_REF^{}" '$2 == ref {print $1}' <<<"$refs")
+          [[ "${peeled:-$direct}" == "$GITHUB_SHA" ]]
+          python3 scripts/attach-release.py "$RELEASE_CHANNEL" "$RELEASE_TAG" release-assets

@@ -35,3 +35,5 @@ Already installed? Start with [finding and installing a skill](docs/quickstart.m
 Skillstore and its bundled `manage-skills` skill are licensed under the
 [Apache License 2.0](LICENSE). Skills distributed through the registry retain
 their own licenses.
+
+See [release channels](docs/release-channels.md) for native archives, Debian, Homebrew, and the opt-in Rust preview.

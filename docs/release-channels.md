@@ -42,8 +42,11 @@ path and installs PyYAML from the verified archive wheelhouse.
 Each GitHub release distributes one `SHA256SUMS`, four platform archives,
 and its own formula. Stable also distributes its Python wheel, source
 distribution and architecture-independent Debian package. The preview
-uploads architecture-specific Debian packages. Formula files can be placed
-under `Formula/` in a Homebrew tap.
+uploads architecture-specific Debian packages. The download filenames use a
+dot before the beta suffix, for example
+`soulsteads-agent-skillstore-rust_0.2.0.beta.1_amd64.deb`.
+Debian still reports version `0.2.0~beta.1`, which sorts before `0.2.0`.
+Formula files can be placed under `Formula/` in a Homebrew tap.
 
 For release operators, create the exact tag and dedicated GitHub draft
 with the prerelease flag appropriate to its channel. Dispatch **Skillstore

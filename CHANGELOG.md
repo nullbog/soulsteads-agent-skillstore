@@ -16,11 +16,11 @@
 - Use `soulsteads-skillstore-rust` with a separate store during preview. The
   stable Python commands, packages, and default download channel are preserved.
 
-## 0.2.0 (proposed)
+## 0.2.0
 
-No previous GitHub tag exists. This candidate covers the complete public default
-branch history through `d5c2c366efaed95e9571baf0cbc453d4cd6a001f` and adds the
-following release-preparation changes.
+This first published GitHub release covers the public default branch history
+through `d5c2c366efaed95e9571baf0cbc453d4cd6a001f` and adds the following
+release-preparation changes.
 
 ### Highlights
 

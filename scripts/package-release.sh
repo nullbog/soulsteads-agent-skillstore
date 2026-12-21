@@ -82,6 +82,7 @@ else
         libc=$(readelf --version-info "$binary" | sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\) .*/\1/p' | sort -V | tail -1)
         [[ "$libc" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
         debversion=${version/-/\~}
+        deb_filename_version=${version/-/.}
         cat > "$dpkgroot/DEBIAN/control" <<DEB
 Package: $name
 Version: $debversion
@@ -92,7 +93,7 @@ Recommends: git
 Description: Native preview of Soulsteads Agent Skillstore
  Installs separately from the stable Python Skillstore.
 DEB
-        dpkg-deb --root-owner-group --build "$dpkgroot" "$out/${name}_${debversion}_${debarch}.deb"
+        dpkg-deb --root-owner-group --build "$dpkgroot" "$out/${name}_${deb_filename_version}_${debarch}.deb"
     fi
 fi
 tar -czf "$out/$bundle.tar.gz" -C "$scratch" "$bundle"

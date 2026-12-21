@@ -23,8 +23,8 @@ else:
     assert channel == "rust" and re.fullmatch(r"rust-v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+", tag)
     version = tag.removeprefix("rust-v")
     name = "soulsteads-agent-skillstore-rust"
-    deb_version = version.replace("-", "~", 1)
-    tarballs = {f"{name}_{deb_version}_{arch}.deb" for arch in ("amd64", "arm64")}
+    deb_filename_version = version.replace("-", ".", 1)
+    tarballs = {f"{name}_{deb_filename_version}_{arch}.deb" for arch in ("amd64", "arm64")}
 expected = tarballs | {f"{name}-{version}-{platform}.tar.gz" for platform in platforms}
 files = [entry for entry in staging.glob("*/*") if entry.is_file()]
 # Some local Debian builders emit a sidecar. The release has one manifest.

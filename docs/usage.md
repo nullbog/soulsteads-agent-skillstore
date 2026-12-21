@@ -566,6 +566,43 @@ the registry is never used to initiate a fetch on its own. Set only one Git
 source environment variable at a time; an explicit `--repo` or `--git-remote`
 overrides the environment selection.
 
+### Save several named HTTPS repositories
+
+The Python CLI can read a local TOML file with one entry per repository.
+Each entry names a credential-free HTTPS URL and optionally the default ref
+or full commit ID. Omit `revision` to use that repository's `HEAD`.
+
+```toml
+[sources.team]
+url = "https://git.example.org/team/skills.git"
+revision = "refs/heads/main"
+
+[sources.docs]
+url = "https://git.example.org/docs/skills.git"
+revision = "refs/tags/v1.0.0"
+```
+
+Save this as an owner-only file (for example, mode `0600`) and set
+`SKILLSTORE_GIT_SOURCES_FILE` to its absolute path. `git-sources` lists the
+configured names, URLs and refs without opening a registry or contacting Git.
+
+```sh
+export SKILLSTORE_GIT_SOURCES_FILE="$HOME/.config/skillstore/git-sources.toml"
+soulsteads-skillstore git-sources
+soulsteads-skillstore --store REGISTRY --actor contributor submit-git skills/demo-skill 1.0.0 \
+  --git-source team
+soulsteads-skillstore --store REGISTRY git-status demo-skill --version 1.0.0 \
+  --git-source team
+```
+
+`--git-source` selects exactly one named repository. It cannot be combined
+with `--repo` or `--git-remote`. An explicit `--revision` overrides the
+selected entry's default. `git-status` requires the selected URL to match the
+URL recorded for that release. Credentials and Git write access are not part
+of this configuration: use the checkout workflow above for repositories
+that require Git credentials. The Rust preview continues to use the explicit
+checkout or HTTPS remote options.
+
 In either mode, `git-status` compares both the resolved commit and the skill's
 package digest with the recorded version, and does not submit anything. To
 publish an update for review, submit the new revision as a new version. Every

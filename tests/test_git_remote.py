@@ -102,7 +102,9 @@ def git_remote(sources, tmp_path, monkeypatch):
                 self.send_header('Content-Length', '0')
                 self.end_headers()
                 return
-            if info.path not in ('/skills.git/info/refs', '/skills.git/git-upload-pack'):
+            if info.path not in tuple(f'/{repo_name}/{action}'
+                                      for repo_name in ('skills.git', 'alternate.git')
+                                      for action in ('info/refs', 'git-upload-pack')):
                 self.send_error(404)
                 return
             assert 'Authorization' not in self.headers
@@ -221,3 +223,86 @@ def test_remote_rejects_bad_trust_redirects_and_missing_refs_without_submission(
     assert requests == before
     with pytest.raises(NotFound):
         store.release('demo', '1.0.0')
+
+
+def test_named_git_remotes_select_two_actual_repositories(sources, git_remote, tmp_path, monkeypatch):
+    if os.environ.get('SKILLSTORE_TEST_NATIVE'):
+        pytest.skip('named source configuration is tested on the stable Python CLI')
+    checkout, store = sources
+    first_url, remote, requests = git_remote
+    first_commit = run_git(remote, 'rev-parse', 'HEAD')
+    run_git(remote, 'branch', 'review', first_commit)
+    next_commit, _ = commit_skill(checkout, 'Different repository version.')
+    run_git(checkout, 'push', '--quiet', str(remote), 'refs/heads/main')
+    alternate = remote.with_name('alternate.git')
+    run_git(checkout, 'clone', '--quiet', '--bare', '--no-local', '.', str(alternate))
+    alternate_url = first_url.removesuffix('skills.git') + 'alternate.git'
+
+    config = tmp_path / 'git-sources.toml'
+    config.write_text(f'[sources.first]\nurl = "{first_url}"\nrevision = "refs/heads/review"\n'
+                      f'[sources.second]\nurl = "{alternate_url}"\n')
+    config.chmod(0o600)
+    monkeypatch.setenv('SKILLSTORE_GIT_SOURCES_FILE', str(config.resolve()))
+    # An explicit source alias wins over the existing one-off environment default.
+    monkeypatch.setenv('SKILLSTORE_GIT_REMOTE', alternate_url)
+    assert succeeded(invoke(store, 'git-sources')) == [
+        {'name': 'first', 'url': first_url, 'revision': 'refs/heads/review'},
+        {'name': 'second', 'url': alternate_url, 'revision': 'HEAD'},
+    ]
+    assert requests == []
+    for alias, version, url, commit in [('first', '1.0.0', first_url, first_commit),
+                                        ('second', '2.0.0', alternate_url, next_commit)]:
+        release = succeeded(invoke(store, 'submit-git', 'skills/demo', version, '--git-source', alias))
+        assert release['status'] == 'pending'
+        assert store.release('demo', version)['provenance']['source'] == {
+            'type': 'git', 'uri': url, 'revision': commit, 'path': 'skills/demo',
+        }
+        comparison = succeeded(invoke(store, 'git-status', 'demo', '--version', version,
+                                       '--git-source', alias))
+        assert comparison['revision'] == commit and not comparison['content_changed']
+    explicit = succeeded(invoke(store, 'git-status', 'demo', '--version', '1.0.0',
+                                 '--git-source', 'first', '--revision', 'refs/heads/main'))
+    assert explicit['revision'] == next_commit and explicit['content_changed']
+    assert set(requests) == {'/skills.git/info/refs', '/skills.git/git-upload-pack',
+                             '/alternate.git/info/refs', '/alternate.git/git-upload-pack'}
+    before = list(requests)
+    mismatch = invoke(store, 'git-status', 'demo', '--version', '1.0.0', '--git-source', 'second')
+    assert mismatch.returncode != 0 and not mismatch.stdout
+    assert 'must match the Git source recorded' in mismatch.stderr
+    assert invoke(store, 'submit-git', 'skills/demo', '3.0.0', '--git-source', 'unknown').returncode != 0
+    assert requests == before
+    with pytest.raises(NotFound):
+        store.release('demo', '3.0.0')
+
+
+def test_named_git_source_configuration_rejects_unsafe_file_and_malformed_values(tmp_path, monkeypatch):
+    config = tmp_path.resolve() / 'git-sources.toml'
+    monkeypatch.setenv('SKILLSTORE_GIT_SOURCES_FILE', str(config))
+    cli = [sys.executable, '-B', '-m', 'skillstore', 'git-sources']
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / 'src'))
+    valid = '[sources.docs]\nurl = "https://git.example.test/team/docs.git"\n'
+
+    def refused(message):
+        out = subprocess.run(cli, check=False, env=env, capture_output=True, text=True, timeout=10)
+        assert out.returncode and not out.stdout and message in out.stderr
+        assert 'fixture-secret' not in out.stderr
+
+    refused('safely read')
+    config.write_text(valid)
+    config.chmod(0o644)
+    refused('owner-only')
+    config.chmod(0o600)
+    alias = config.with_name('linked.toml')
+    alias.symlink_to(config)
+    env['SKILLSTORE_GIT_SOURCES_FILE'] = str(alias)
+    refused('safely read')
+    env['SKILLSTORE_GIT_SOURCES_FILE'] = str(config)
+    for data, message in (
+        (valid.replace('https://', 'https://' + 'fixture:' + 'fixture-secret' + '@'), 'credential-free HTTPS'),
+        (valid + 'revision = "refs/remotes/origin/main"\n', 'branch or tag on the Git server'),
+        (valid + 'credential = "fixture-secret"\n', 'requires a URL'),
+        (valid + '\n' + valid, 'valid UTF-8 TOML'),
+        (valid + '\n' + '#' * (16 * 1024), 'safely read'),
+    ):
+        config.write_text(data)
+        refused(message)

@@ -44,13 +44,20 @@ def git_source_options(parser):
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--repo", help="absolute checkout path (or SKILLSTORE_GIT_REPO)")
     source.add_argument("--git-remote", help="HTTPS Git URL to fetch (or SKILLSTORE_GIT_REMOTE)")
-    parser.add_argument("--revision", default="HEAD", help="full commit ID, explicit ref, or HEAD (default)")
+    source.add_argument("--git-source", metavar="NAME", help="named remote from SKILLSTORE_GIT_SOURCES_FILE")
+    parser.add_argument("--revision", help="full commit ID or explicit ref (defaults to the configured revision or HEAD)")
 
 
 def git_location(args):
+    revision = args.revision if args.revision is not None else "HEAD"
+    if args.git_source is not None:
+        from .git_sources import select_source
+        source = select_source(args.git_source)
+        return None, source.url, source.revision if args.revision is None else revision
     if args.repo is not None or args.git_remote is not None:
-        return args.repo, args.git_remote
-    return os.environ.get("SKILLSTORE_GIT_REPO") or None, os.environ.get("SKILLSTORE_GIT_REMOTE") or None
+        return args.repo, args.git_remote, revision
+    return (os.environ.get("SKILLSTORE_GIT_REPO") or None,
+            os.environ.get("SKILLSTORE_GIT_REMOTE") or None, revision)
 
 
 def parser():
@@ -82,6 +89,7 @@ def parser():
     q = s.add_parser("search"); q.add_argument("query", nargs="?", default="")
     q = s.add_parser("inspect"); q.add_argument("name"); q.add_argument("--version")
     q = s.add_parser("submit"); q.add_argument("path"); q.add_argument("version"); q.add_argument("--source", required=True); q.add_argument("--revision", required=True); q.add_argument("--changelog", default="")
+    s.add_parser("git-sources", help="list configured HTTPS Git remotes without contacting them")
     q = s.add_parser("submit-git", help="submit one committed skill from a checkout or HTTPS Git remote")
     q.add_argument("path", help="skill directory relative to the repository root")
     q.add_argument("version")
@@ -168,6 +176,10 @@ def parser():
 
 def execute(a):
     c=a.command
+    if c == "git-sources":
+        from .git_sources import load_sources
+        return [{"name": name, "url": item.url, "revision": item.revision}
+                for name, item in load_sources().items()]
     if c == "target":
         return plan_target(a.harness, a.scope, a.root)
     if c == "backup-hermes":
@@ -206,6 +218,7 @@ def execute(a):
         if c=="migrate-state": return target.migrate_state()
         if c=="session-begin": return target.session_begin(a.label)
         if c=="session-end": return target.session_end(a.session)
+    configured_git = git_location(a) if c in ("submit-git", "git-status") and a.git_source is not None else None
     store_error = None
     try:
         store=open_store(a.store)
@@ -222,20 +235,20 @@ def execute(a):
     if c in ("submit-git", "git-status"):
         from .git_source import git_files
         pkg.parse_version(a.version)
-        repo, remote = git_location(a)
+        repo, remote, revision = configured_git if configured_git is not None else git_location(a)
         if c == "submit-git":
             uri = a.source
             if uri is None and not remote:
                 uri = os.environ.get("SKILLSTORE_GIT_SOURCE") or None
-            files, source = git_files(repo, a.path, a.revision, uri, remote=remote)
+            files, source = git_files(repo, a.path, revision, uri, remote=remote)
             return store.submit(pkg.pack(files), a.version, actor, source, a.changelog)
         release = store.release(a.name, a.version)
         previous = release["provenance"]["source"]
         if previous.get("type") != "git" or not all(isinstance(previous.get(k), str) for k in ("uri", "path", "revision")):
             raise UsageError("this version was not submitted from a tracked Git source")
         if remote and remote != previous["uri"]:
-            raise UsageError("--git-remote must match the Git source recorded for this version")
-        files, source = git_files(repo, previous["path"], a.revision, None if remote else previous["uri"],
+            raise UsageError("the remote URL must match the Git source recorded for this version")
+        files, source = git_files(repo, previous["path"], revision, None if remote else previous["uri"],
                                   remote=remote, expected_name=a.name)
         digest = pkg.tree_digest(files)
         return {"name": a.name, "version": a.version, "path": source["path"],

@@ -111,20 +111,24 @@ def https_source(uri):
     return uri
 
 
+def validate_revision(revision, *, remote=False):
+    if (len(revision) > 255 or not (revision == 'HEAD' or _OID.fullmatch(revision) or _REF.fullmatch(revision))):
+        raise UsageError('Git revision must be HEAD, a full commit ID, or an explicit refs/heads, refs/tags or refs/remotes name')
+    if remote and revision.startswith('refs/remotes/'):
+        raise UsageError('select a branch or tag on the Git server, not a local refs/remotes ref')
+
+
 def git_files(repo, path, revision, uri=None, *, remote=None, expected_name=None):
     """Return validated package files and their exact repository/commit/path provenance."""
     if bool(repo) == bool(remote):
-        raise UsageError('select exactly one --repo or --git-remote (or SKILLSTORE_GIT_REPO or SKILLSTORE_GIT_REMOTE)')
+        raise UsageError('select one --repo, --git-remote or --git-source (or a corresponding Git source environment variable)')
     if (len(path) > 4096 or any(not part or part.startswith('.') for part in path.split('/')) or
             '\\' in path or any(ord(c) < 32 for c in path)):
         raise UsageError('Git skill path must be a relative directory without hidden or dot components')
-    if (len(revision) > 255 or not (revision == 'HEAD' or _OID.fullmatch(revision) or _REF.fullmatch(revision))):
-        raise UsageError('Git revision must be HEAD, a full commit ID, or an explicit refs/heads, refs/tags or refs/remotes name')
+    validate_revision(revision, remote=bool(remote))
     if remote:
         if uri is not None:
-            raise UsageError('--source is for local checkouts; --git-remote is already the source URL')
-        if revision.startswith('refs/remotes/'):
-            raise UsageError('select a branch or tag on the Git server, not a local refs/remotes ref')
+            raise UsageError('--source is for local checkouts; a remote already supplies the source URL')
         return _remote_files(https_source(remote), path, revision, expected_name)
     uri = LOCAL_SOURCE if uri is None or uri == LOCAL_SOURCE else https_source(uri)
     root = Path(repo)

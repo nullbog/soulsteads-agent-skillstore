@@ -35,10 +35,13 @@ def test_release_gate_allows_the_source_suite_the_ci_job_budget():
     assert "timeout=600" in gate
 
 
-def test_release_gate_prefers_canonical_console_script_with_compatibility_fallback():
+def test_release_gate_checks_both_console_scripts_against_artifact_version():
     gate = GATE.read_text(encoding="utf-8")
 
     assert '("soulsteads-skillstore", "skillstore")' in gate
+    assert 'launcher, "--version"' in gate
+    assert 'version("soulsteads-agent-skillstore")' in gate
+    assert 'binary = prefix / "bin/soulsteads-skillstore"' in gate
 
 
 def run_gate(repo, scratch, system, env=None):

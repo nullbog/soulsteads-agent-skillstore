@@ -47,6 +47,8 @@ Open the URL it prints and sign in with the reviewer token from the private file
 
 This installs the CLI without a service, like [Homebrew](docs/release-channels.md). On macOS, initialize your registry before following the [LaunchAgent setup](docs/usage.md#macos-launchd).
 
+[Check your installed version](docs/quickstart.md#install-the-stable-release). The Python `--version` option is available in newer source builds; the pinned v0.3.0 release predates it.
+
 [Start your own private registry](docs/quickstart.md#start-your-own-registry) · [Add your first skill](docs/quickstart.md#quickstart)
 
 ## Guides

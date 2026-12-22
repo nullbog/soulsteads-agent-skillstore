@@ -16,6 +16,13 @@ isn't on your PATH, follow the printed instruction. No registry, tokens,
 or background service are created by this command. For Homebrew and platform
 packages, see the [release guide](release-channels.md).
 
+For a newer Python build that includes this change, run
+`soulsteads-skillstore --version` (or `skillstore --version`) to check the
+installed package version offline. Neither a registry nor a token is required.
+The published v0.3.0 wheel predates this option; the no-clone installers keep
+using that verified wheel until the next stable release is published. For the
+separate Rust preview, use `soulsteads-skillstore-rust --version`.
+
 ## Start your own registry
 
 To set up the actual private browser catalog and API as a Linux user service,

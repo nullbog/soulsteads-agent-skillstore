@@ -55,7 +55,8 @@ version=0.3.0
 if [[ $mode == install ]]; then
   base=${XDG_DATA_HOME:-"$HOME/.local/share"}
   [[ $base == /* ]] || die 'XDG_DATA_HOME must be absolute.'
-  work="$base/soulsteads-agent-skillstore/stable-v$version"
+  # The service installer reserves its own directory exclusively.
+  work="$base/soulsteads-agent-skillstore-cli/stable-v$version"
   mkdir -p -- "${work%/*}"
   mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed. If this was an incomplete install, move it aside before retrying."
   work=$(cd "$work" && pwd -P)

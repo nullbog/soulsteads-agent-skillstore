@@ -13,7 +13,7 @@ chmod +x "$work/fake-bin/systemctl"
 export PATH="$work/fake-bin:$PATH"
 unset UV_CACHE_DIR SKILLSTORE_STORE
 bash -s < "$installer" > "$work/install.log"
-cli="$XDG_DATA_HOME/soulsteads-agent-skillstore/stable-v0.3.0/bin/soulsteads-skillstore"
+cli="$XDG_DATA_HOME/soulsteads-agent-skillstore-cli/stable-v0.3.0/bin/soulsteads-skillstore"
 [[ -x $cli ]] || { printf '%s\n' 'No durable CLI after the default Bash install' >&2; exit 1; }
 "$cli" --help | grep -F 'usage: soulsteads-skillstore' > /dev/null
 [[ ! -e $XDG_CONFIG_HOME && ! -e $HOME/systemctl-called ]]
@@ -28,4 +28,19 @@ bash -s -- --demo < "$installer" > "$work/demo.log"
 grep -F 'Optional browser demo' "$work/demo.log" > /dev/null
 PATH="${cli%/*}:$PATH" bash -s -- --installed < "$installer" > "$work/installed-demo.log"
 grep -F 'Ready registry:' "$work/installed-demo.log" > /dev/null
+if [[ $(uname -s) == Linux && $EUID != 0 ]]; then
+  # Preparing a service after a normal install must work in the same HOME.
+  if ! bash -s -- --prepare-service < "$installer" > "$work/prepare.log" 2>&1; then
+    cat "$work/prepare.log" >&2
+    printf '%s\n' 'Service preparation failed after the default install in the same home.' >&2
+    exit 1
+  fi
+  service="$XDG_DATA_HOME/soulsteads-agent-skillstore"
+  unit="$XDG_CONFIG_HOME/systemd/user/soulsteads-agent-skillstore.service"
+  grep -qF -- '"--host" "127.0.0.1" "--port" "8765" "--private-read"' "$unit"
+  [[ -d $service/registry && $(stat -c '%a' "$service/local-agent.token") == 600 ]]
+  [[ ! -e $HOME/systemctl-called ]]
+  "$cli" --help >/dev/null
+  printf '%s\n' 'Verified: prepare-only works after the default install in the same home.'
+fi
 printf '%s\n' 'Verified: durable stable CLI, no default demo/service, no replacement, explicit demo works.'

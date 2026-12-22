@@ -16,7 +16,9 @@ The [stable v0.3.0 release](https://github.com/soulsteads/soulsteads-agent-skill
 ```
 
 The installer verifies the release wheel and installs it under
-`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-agent-skillstore/stable-v0.3.0`.
+`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-agent-skillstore-cli/stable-v0.3.0`.
+The CLI install and optional Linux service use separate directories, so you can
+set up the service later without moving or removing the CLI.
 Run the printed check command, then use the printed PATH command if you want
 to call `soulsteads-skillstore` by name. The install doesn't create a registry,
 add sample skills, or start a service. See [packages and Homebrew](release-channels.md)

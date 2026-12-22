@@ -34,7 +34,7 @@ Browse reviewed skills and see which versions are ready to use. This desktop scr
 **Linux:** To install Skillstore and start its private user service, run this in a systemd login session. You’ll need Python 3.11+, `curl`, and `uv`.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash
 ```
 
 Open the URL it prints and sign in with the reviewer token from the private file. Your registry starts empty, ready for your skills. Already installed via Homebrew? [Reuse that CLI for the service](docs/quickstart.md#use-a-homebrew-installed-cli).
@@ -42,7 +42,7 @@ Open the URL it prints and sign in with the reviewer token from the private file
 **CLI only (Linux or macOS):**
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
 This installs the CLI without a service, like [Homebrew](docs/release-channels.md). On macOS, initialize your registry before following the [LaunchAgent setup](docs/usage.md#macos-launchd).

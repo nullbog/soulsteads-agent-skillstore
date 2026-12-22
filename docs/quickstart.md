@@ -7,7 +7,7 @@
 On Linux or macOS, run this as your own user. You'll need Python 3.11+, `curl`, `uv`, and network access to GitHub and the Python package index.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
 This installs the checksum-pinned stable v0.3.0 CLI in your private data
@@ -22,7 +22,7 @@ To set up the actual private browser catalog and API as a Linux user service,
 run from a login session with systemd user services:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash
 ```
 
 If the Bash installer already installed the CLI, this reuses it. The installer

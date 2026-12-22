@@ -159,18 +159,15 @@ else
   for path in "$bin/soulsteads-skillstore" "$bin/skillstore"; do
     [[ ! -e $path && ! -L $path ]] || die "Refusing to replace $path."
   done
-  mkdir -p -- "$base"
-  mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
-  work=$(cd "$work" && pwd -P)
-  cli="$work/venv/bin/soulsteads-skillstore"
-  printf 'Private Skillstore directory: %s\n' "$work"
+  stage=$(mktemp -d "${TMPDIR:-/tmp}/skillstore-release.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
   asset='soulsteads_agent_skillstore-0.3.0-py3-none-any.whl'
   expected='70efbbc1ad1e16b1449aa57c8b2a346a86666d14230c26d616aeb3e4e1d83e82'
   curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
       --connect-timeout 15 --max-time 90 \
       "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v0.3.0/$asset" \
-      --output "$work/$asset"
-  "$python" - "$work/$asset" "$expected" <<'PY'
+      --output "$stage/$asset"
+  "$python" - "$stage/$asset" "$expected" <<'PY'
 import hashlib
 import sys
 
@@ -179,6 +176,14 @@ with open(sys.argv[1], "rb") as artifact:
 if actual != sys.argv[2]:
     sys.exit("Release wheel checksum mismatch; refusing to install.")
 PY
+  mkdir -p -- "$base"
+  mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
+  work=$(cd "$work" && pwd -P)
+  cli="$work/venv/bin/soulsteads-skillstore"
+  printf 'Private Skillstore directory: %s\n' "$work"
+  mv -- "$stage/$asset" "$work/$asset"
+  rmdir -- "$stage"
+  trap - EXIT
   UV_CACHE_DIR="$work/uv-cache" uv --no-config --no-python-downloads venv --python "$python" "$work/venv"
   UV_CACHE_DIR="$work/uv-cache" uv --no-config pip install --python "$work/venv/bin/python" "$work/$asset"
   mkdir -p -- "$bin"
@@ -230,4 +235,6 @@ fi
 printf 'Installed in %s seconds (elapsed).\n' "$SECONDS"
 }
 
-main "$@"
+{
+  main "$@"
+}

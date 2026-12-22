@@ -8,21 +8,22 @@ need() { command -v "$1" >/dev/null || die "Required command not found: $1"; }
 # Keep setup inside a complete function definition so a truncated stream
 # does not start installing before Bash has parsed the full script.
 main() {
-mode=release
+mode=install
 case "${1-}" in
   "") [[ $# == 0 ]] || die 'See --help.' ;;
+  --demo) [[ $# == 1 ]] || die 'See --help.'; mode=demo ;;
   --installed) [[ $# == 1 ]] || die 'See --help.'; mode=installed ;;
   --service|--prepare-service) [[ $# == 1 ]] || die 'See --help.'; mode=${1#--} ;;
   -h|--help)
     [[ $# == 1 ]] || die 'See --help.'
     cat <<'HELP'
-Usage: bash install.sh [--installed|--service|--prepare-service]
+Usage: bash install.sh [--demo|--installed|--service|--prepare-service]
 
-Create a disposable Skillstore registry, publish a sample version, and
-find it in the catalog. No harness, model, or login needed. Default:
-download the verified release wheel from GitHub and install its PyYAML
-dependency with uv; needs Python 3.11+, curl, uv, and network access.
---installed uses a soulsteads-skillstore command already on PATH.
+Default: install the stable Skillstore CLI in a permanent per-user location.
+Does not create a registry or start a service. Needs Python 3.11+, curl, uv,
+and network access to download the verified release wheel and PyYAML.
+--demo creates a disposable registry and sample skill. --installed runs the
+same CLI demo using a soulsteads-skillstore command already on PATH.
 
 Leaves the private demo directory for inspection; does not install a skill
 into any active skill root or change global packages.
@@ -50,7 +51,15 @@ else
     die 'Python 3.11 or newer is required.'
 fi
 
-if [[ $mode == service || $mode == prepare-service ]]; then
+version=0.3.0
+if [[ $mode == install ]]; then
+  base=${XDG_DATA_HOME:-"$HOME/.local/share"}
+  [[ $base == /* ]] || die 'XDG_DATA_HOME must be absolute.'
+  work="$base/soulsteads-agent-skillstore/stable-v$version"
+  mkdir -p -- "${work%/*}"
+  mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed. If this was an incomplete install, move it aside before retrying."
+  work=$(cd "$work" && pwd -P)
+elif [[ $mode == service || $mode == prepare-service ]]; then
   [[ $(uname -s) == Linux && $EUID != 0 ]] || die 'User services require Linux and must not be installed as root.'
   config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
   base=${XDG_DATA_HOME:-"$HOME/.local/share"}
@@ -76,11 +85,11 @@ else
   printf 'Private demo directory: %s\n' "$work"
 fi
 if [[ $mode != installed ]]; then
-  asset='soulsteads_agent_skillstore-0.3.0-py3-none-any.whl'
+  asset="soulsteads_agent_skillstore-$version-py3-none-any.whl"
   expected='70efbbc1ad1e16b1449aa57c8b2a346a86666d14230c26d616aeb3e4e1d83e82'
   curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
     --connect-timeout 15 --max-time 90 \
-    "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v0.3.0/$asset" \
+    "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v$version/$asset" \
     --output "$work/$asset"
   "$python" - "$work/$asset" "$expected" <<'PY'
 import hashlib
@@ -94,6 +103,21 @@ PY
   UV_CACHE_DIR="$work/uv-cache" uv --no-config --no-python-downloads venv --python "$python" "$work/venv"
   UV_CACHE_DIR="$work/uv-cache" uv --no-config pip install --python "$work/venv/bin/python" "$work/$asset"
   cli="$work/venv/bin/soulsteads-skillstore"
+fi
+
+if [[ $mode == install ]]; then
+  "$cli" --help >/dev/null
+  "$python" - "$work/bin" <<'PY'
+import os
+import sys
+
+os.symlink('venv/bin', sys.argv[1])
+PY
+  printf 'Installed Skillstore v%s: %s\n' "$version" "$work/bin/soulsteads-skillstore"
+  printf 'Check the install: %q --help\n' "$work/bin/soulsteads-skillstore"
+  printf 'Use short command names in Bash: export PATH=%q:"$PATH"\n' "$work/bin"
+  printf '%s\n' 'No registry was created and no service was started.'
+  return 0
 fi
 
 if [[ $mode == service || $mode == prepare-service ]]; then
@@ -148,7 +172,7 @@ registry="$work/registry"
 "$cli" --store "$registry" inspect demo-skill --version 1.0.0
 printf 'Ready registry: %s\n' "$registry"
 printf 'Search again: %q --store %q search demo-skill\n' "$cli" "$registry"
-if [[ $mode == release ]]; then
+if [[ $mode == demo ]]; then
   token_file="$work/demo-browser.token"
   printf 'Optional browser demo (copy both commands):\n'
   printf '  %q --store %q --kind agent token demo-browser --token-file %q\n' "$cli" "$registry" "$token_file"

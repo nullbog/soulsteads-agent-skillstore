@@ -9,7 +9,18 @@ agent harness, or other Soulsteads tool is required.
 
 ## Install Skillstore
 
-The [stable v0.3.0 release](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/v0.3.0) includes the browser catalog. The Bash demo below uses that release; for a permanent CLI install, see [packages and Homebrew](release-channels.md).
+The [stable v0.3.0 release](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/v0.3.0) includes the browser catalog. Install the CLI as your normal user with Python 3.11+, `curl`, `uv`, and network access:
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+```
+
+The installer verifies the release wheel and installs it under
+`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-agent-skillstore/stable-v0.3.0`.
+Run the printed check command, then use the printed PATH command if you want
+to call `soulsteads-skillstore` by name. The install doesn't create a registry,
+add sample skills, or start a service. See [packages and Homebrew](release-channels.md)
+for other installation options.
 See [support and release checks](support.md) for platform and version details.
 
 ## Try a disposable registry with Bash
@@ -19,7 +30,7 @@ Use Python 3.11 or newer, `curl`, `uv`, and network access to GitHub and the
 Python package index.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --demo)
 ```
 
 The script verifies the released v0.3.0 wheel's SHA-256, installs it and PyYAML

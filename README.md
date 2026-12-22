@@ -31,12 +31,13 @@ Browse reviewed skills and see which versions are ready to use. This desktop scr
 
 ## Quickstart
 
-[Try it locally](docs/quickstart.md) to install Skillstore and try a sample skill
-without changing your agent’s setup. You’ll review a version, install it, and
-restore it from a backup. No model or agent account needed.
+[Install stable Skillstore with Bash](docs/quickstart.md#install-skillstore)
+without a checkout. It installs the CLI without creating a registry or starting
+a service.
 
-To try the published release without a checkout, use the
-[Bash quickstart](docs/quickstart.md#try-a-disposable-registry-with-bash).
+To try a sample skill without changing your agent’s setup, run the
+[disposable demo](docs/quickstart.md#try-a-disposable-registry-with-bash).
+No model or agent account needed.
 
 Already installed? Start with [finding and installing a skill](docs/quickstart.md#quickstart).
 

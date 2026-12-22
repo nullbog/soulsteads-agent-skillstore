@@ -18,9 +18,10 @@ where a particular command can run with an older loader.
 
 Add each chosen prefix's `bin` to PATH. The preview does not own the stable
 command names. Use a distinct explicit registry store for preview testing.
-The root `install.sh` runs a [disposable stable wheel demo](quickstart.md#try-a-disposable-registry-with-bash)
-by default. Use the channel installer for a permanent CLI install at a
-separate prefix. Neither default path starts a service automatically.
+The root `install.sh` [installs the stable CLI](quickstart.md#install-skillstore)
+in a versioned per-user directory. Use the channel installer for an explicit
+new prefix or the Rust preview. Neither default path starts a service.
+Pass `--demo` to the root installer to try a disposable registry instead.
 
 In Bash on Intel macOS with existing Python.org 3.12 or older OpenSSL command
 links, install the Brew dependencies without linking them globally before

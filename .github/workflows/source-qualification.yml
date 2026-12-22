@@ -44,16 +44,10 @@ jobs:
           started=$SECONDS
           bash -n install.sh
           curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
-            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" | bash
-          elapsed=$((SECONDS - started))
-          printf 'Release download to verified demo: %s seconds\n' "$elapsed"
-          test "$elapsed" -lt 300
-          demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
-          test "${#demos[@]}" -eq 1
-          test -d "${demos[0]}/registry"
-          PATH="${demos[0]}/venv/bin:$PATH" bash install.sh --installed
-          demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
-          test "${#demos[@]}" -eq 2
+            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" -o "$TMPDIR/install.sh"
+          cmp install.sh "$TMPDIR/install.sh"
+          bash tests/standalone-install.sh "$TMPDIR/install.sh"
+          test "$((SECONDS - started))" -lt 300
 
       - name: Verify prepare-only and the authenticated loopback API
         run: |
@@ -187,16 +181,10 @@ jobs:
           started=$SECONDS
           bash -n install.sh
           curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
-            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" | bash
-          elapsed=$((SECONDS - started))
-          printf 'Release download to verified demo: %s seconds\n' "$elapsed"
-          test "$elapsed" -lt 300
-          demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
-          test "${#demos[@]}" -eq 1
-          test -d "${demos[0]}/registry"
-          PATH="${demos[0]}/venv/bin:$PATH" bash install.sh --installed
-          demos=("$TMPDIR"/soulsteads-agent-skillstore.*)
-          test "${#demos[@]}" -eq 2
+            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" -o "$TMPDIR/install.sh"
+          cmp install.sh "$TMPDIR/install.sh"
+          bash tests/standalone-install.sh "$TMPDIR/install.sh"
+          test "$((SECONDS - started))" -lt 300
 
       - name: Qualify installed wheel and sdist on macOS
         run: |

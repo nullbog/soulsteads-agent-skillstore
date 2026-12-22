@@ -26,7 +26,15 @@ def test_sdist_excludes_github_workflows():
 
 
 @pytest.mark.parametrize("command", ["soulsteads-skillstore", "skillstore"])
-def test_cli_version_does_not_require_store_or_execute(command, monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("package_version", [None, "0.3.0", "0.4.0.dev2", "v0.4.0-rc.1", "1!0.3.0"])
+def test_cli_version_does_not_require_store_or_execute(command, package_version, monkeypatch, capsys, tmp_path):
+    def version(name):
+        assert name == "soulsteads-agent-skillstore"
+        if package_version is None:
+            raise cli.metadata.PackageNotFoundError(name)
+        return package_version
+
+    monkeypatch.setattr(cli.metadata, "version", version)
     missing_store = tmp_path / "missing-registry"
     monkeypatch.setenv("SKILLSTORE_STORE", str(missing_store))
     monkeypatch.delenv("SKILLSTORE_TOKEN", raising=False)
@@ -37,5 +45,5 @@ def test_cli_version_does_not_require_store_or_execute(command, monkeypatch, cap
         cli.main()
 
     assert outcome.value.code == 0
-    assert capsys.readouterr() == (f"soulsteads-skillstore {__version__}\n", "")
+    assert capsys.readouterr() == (f"soulsteads-skillstore {package_version or __version__}\n", "")
     assert not missing_store.exists()

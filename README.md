@@ -31,15 +31,23 @@ Browse reviewed skills and see which versions are ready to use. This desktop scr
 
 ## Quickstart
 
-[Install stable Skillstore with Bash](docs/quickstart.md#install-skillstore)
-without a checkout. It installs the CLI without creating a registry or starting
-a service.
+**Linux:** To install Skillstore and start its private user service, run this in a systemd login session. You’ll need Python 3.11+, `curl`, and `uv`.
 
-To try a sample skill without changing your agent’s setup, run the
-[disposable demo](docs/quickstart.md#try-a-disposable-registry-with-bash).
-No model or agent account needed.
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service)
+```
 
-Already installed? Start with [finding and installing a skill](docs/quickstart.md#quickstart).
+Open the URL it prints and sign in with the reviewer token from the private file. Your registry starts empty, ready for your skills.
+
+**CLI only (Linux or macOS):**
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+```
+
+This installs the CLI without a service, like [Homebrew](docs/release-channels.md). On macOS, initialize your registry before following the [LaunchAgent setup](docs/usage.md#macos-launchd).
+
+[Start your own private registry](docs/quickstart.md#start-your-own-registry) · [Add your first skill](docs/quickstart.md#quickstart)
 
 ## Guides
 

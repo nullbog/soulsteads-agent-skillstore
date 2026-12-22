@@ -2,73 +2,47 @@
 
 **[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
 
-[Back to Skillstore](../README.md)
+## Install the stable release
 
-Work through a local example using a disposable directory. No model account,
-agent harness, or other Soulsteads tool is required.
-
-## Install Skillstore
-
-The [stable v0.3.0 release](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/v0.3.0) includes the browser catalog. Install the CLI as your normal user with Python 3.11+, `curl`, `uv`, and network access:
+On Linux or macOS, run this as your own user. You'll need Python 3.11+, `curl`, `uv`, and network access to GitHub and the Python package index.
 
 ```bash
 (set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
 ```
 
-The installer verifies the release wheel and installs it under
-`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-agent-skillstore-cli/stable-v0.3.0`.
-The CLI install and optional Linux service use separate directories, so you can
-set up the service later without moving or removing the CLI.
-Run the printed check command, then use the printed PATH command if you want
-to call `soulsteads-skillstore` by name. The install doesn't create a registry,
-add sample skills, or start a service. See [packages and Homebrew](release-channels.md)
-for other installation options.
-See [support and release checks](support.md) for platform and version details.
+This installs the checksum-pinned stable v0.3.0 CLI in your private data
+directory and links both command names into `~/.local/bin`. If that directory
+isn't on your PATH, follow the printed instruction. No registry, tokens,
+or background service are created by this command. For Homebrew and platform
+packages, see the [release guide](release-channels.md).
 
-## Try a disposable registry with Bash
+## Start your own registry
 
-You can try the published release without a checkout or a running service.
-Use Python 3.11 or newer, `curl`, `uv`, and network access to GitHub and the
-Python package index.
+To set up the actual private browser catalog and API as a Linux user service,
+run from a login session with systemd user services:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --demo)
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service)
 ```
 
-The script verifies the released v0.3.0 wheel's SHA-256, installs it and PyYAML
-into a private virtual environment, and submits, approves, and finds one sample
-skill version. It prints the temporary registry path and elapsed time. It
-leaves active skill roots and global packages alone.
+If the Bash installer already installed the CLI, this reuses it. The installer
+prints the new registry's address (`http://127.0.0.1:8765/`) and separate
+mode-0600 agent and reviewer token files. Open the URL on the same computer,
+enter the reviewer token, and choose **Connect**. Start adding your own
+skills; the registry is empty. Existing registries and services are never
+overwritten.
 
-To see the sample in your browser, copy the two **Optional browser demo**
-commands the installer printed. The first creates a private demo token file;
-the second starts a private catalog in your terminal. Open
-`http://127.0.0.1:8765/` on the same machine, enter the token from that file,
-select **View skill** on **demo-skill** in **Global catalog**, then open
-**Read skill instructions**. If port 8765 is busy, pick
-another unused port in both the command and browser address. Stop the server
-with Ctrl-C, then remove the printed demo directory when you're done.
+Use `--prepare-service` in place of `--service` to prepare the registry and
+unit without starting systemd. Use the printed command when ready. To run
+without a service manager, or on macOS, follow the
+[private registry guide](usage.md#shared-registries) and optional
+[macOS service steps](usage.md#macos-launchd).
 
-If the canonical `soulsteads-skillstore` command is already on your PATH, use
-`bash install.sh --installed` to run the same demo without a download. See the
-[manual quickstart](#quickstart) to preview, install, and restore the skill.
-
-### Prepare or start a private Linux user service
-
-The same script can prepare a private local registry, a mode-0600 agent token
-file, and a systemd user unit. Add `--prepare-service` to write those files
-without contacting a service manager.
-
-```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --prepare-service)
-```
-
-Use `--service` to prepare and start the service on Linux when a systemd user
-manager is available and port 8765 is free. The service uses an authenticated
-JSON API and browser catalog on `127.0.0.1`. The script prints the catalog
-address, health URL, and private token file location. It
-refuses to overwrite an existing unit or service data directory. Stop an
-activated unit with `systemctl --user disable --now soulsteads-agent-skillstore.service`.
+The Bash installation keeps state in
+`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-agent-skillstore`.
+Stop a Linux user service with
+`systemctl --user disable --now soulsteads-agent-skillstore.service`.
+For remote access, first set up [private access](usage.md#connect-from-another-machine).
 
 ## Install from source
 
@@ -113,59 +87,17 @@ filenames and `:` in package metadata.
 
 ## Quickstart
 
-Publish and install a sample skill, then recover it without the registry.
-Run both blocks in the same shell. They work in a disposable directory and
-leave your harness configuration untouched. The `--actor` names in this local
-example are labels, not authentication. For separate permissions, see
-[shared registries](usage.md#shared-registries).
+Add an existing skill from your own files. In the browser, connect with the
+agent token from the private file and submit your skill's `.tar.gz` in
+**Global catalog**. Fill in a version and where that exact revision came
+from. This stages the skill for review; it does not install it anywhere.
 
-```sh
-set -eu
-work=$(mktemp -d)
-work=$(cd "$work" && pwd -P)
-cd "$work"
-mkdir demo-skill
-cat > demo-skill/SKILL.md <<'EOF'
----
-name: demo-skill
-description: Summarize a short note in one sentence.
----
-Read the note and write one sentence that preserves its main point.
-EOF
-
-# Create a registry, submit the package, and approve the exact version.
-soulsteads-skillstore init ./registry --reviewer demo-reviewer
-soulsteads-skillstore --store ./registry --actor demo-author submit ./demo-skill 1.0.0 \
-  --source https://example.org/demo-skills.git --revision quickstart-v1
-soulsteads-skillstore --store ./registry --actor demo-reviewer review demo-skill 1.0.0 approve \
-  --note 'Reviewed the demonstration instructions'
-
-# Discover the release, preview the file changes, and install it.
-soulsteads-skillstore --store ./registry search demo-skill
-soulsteads-skillstore --store ./registry inspect demo-skill --version 1.0.0
-soulsteads-skillstore --store ./registry preview demo-skill --version 1.0.0 --target ./skills
-soulsteads-skillstore --store ./registry install demo-skill --version 1.0.0 --target ./skills
-soulsteads-skillstore status --target ./skills
-```
-
-`status` now shows `demo-skill` at version `1.0.0` with a clean receipt. The
-installed instructions are in `skills/demo-skill/SKILL.md`. Installation copies
-files; it does not execute them. For a real package, record the actual source
-URL and an immutable revision.
-
-### Remove and restore offline
-
-Remove the active copy, then restore it from the local snapshot. Neither command
-needs access to the registry:
-
-```sh
-soulsteads-skillstore uninstall demo-skill --target ./skills
-soulsteads-skillstore rollback demo-skill 1.0.0 --target ./skills
-soulsteads-skillstore status --target ./skills
-```
-
-Keep the skill root and its sibling `.skillstore-skills` together for recovery.
-Only the active copy is installed in the skill root.
+Disconnect, then connect with the reviewer token. In **Administration**,
+open the pending release, read the instructions, and approve or reject
+it. After approval it appears in **Global catalog**, where you can inspect
+and download the reviewed version. Give collaborators their own tokens.
+Use the [CLI](usage.md) or a [connected harness](#use-with-a-harness) to
+preview and install an exact reviewed version in your chosen skill root.
 
 ## Use with a harness
 

@@ -2,8 +2,7 @@
 
 **[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
 
-Start with the [quickstart](quickstart.md) for a disposable local
-registry and a first install. For tested versions, see [support](support.md).
+Start with the [quickstart](quickstart.md) to install Skillstore and add your own skills. For tested versions, see [support](support.md).
 
 ## Choose the workflow before running a command
 
@@ -30,10 +29,14 @@ declared identity, not authentication. For clients that must not impersonate a
 reviewer, keep the store directory inaccessible and use the HTTP server with
 separate tokens. The server derives actor and kind from the token, not from
 client-supplied identity fields. Unknown request fields are rejected. The
-example assumes you have created `./registry` using the quickstart.
+example is for a new standalone CLI install. It creates a real registry in
+the current directory; if you used the Linux service installer, use the
+existing registry and token paths it printed instead.
 
 ```sh
+soulsteads-skillstore init ./registry --reviewer local-reviewer
 soulsteads-skillstore --store ./registry --kind agent token agent --token-file ./agent.token
+soulsteads-skillstore --store ./registry --kind human token local-reviewer --token-file ./reviewer.token
 soulsteads-skillstore --store ./registry serve --host 127.0.0.1 --port 8765 --private-read
 ```
 

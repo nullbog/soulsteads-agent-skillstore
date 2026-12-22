@@ -29,32 +29,17 @@ jobs:
           version: "0.11.28"
           enable-cache: false
 
-      - name: Verify the standalone Bash quickstart
+      - name: Verify the streamed stable installer and authenticated loopback API
         env:
           QUICKSTART_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           QUICKSTART_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CI_REVISION"
-          TMPDIR="$(mktemp -d "${RUNNER_TEMP%/}/quickstart-ci.XXXXXXXX")"
-          export TMPDIR
-          # A first run must not depend on a writable shared uv cache.
-          touch "$TMPDIR/unavailable-cache"
-          export XDG_CACHE_HOME="$TMPDIR/unavailable-cache"
-          started=$SECONDS
-          bash -n install.sh
-          curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
-            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" -o "$TMPDIR/install.sh"
-          cmp install.sh "$TMPDIR/install.sh"
-          bash tests/standalone-install.sh "$TMPDIR/install.sh"
-          test "$((SECONDS - started))" -lt 300
-
-      - name: Verify prepare-only and the authenticated loopback API
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CI_REVISION"
           TMPDIR="$(mktemp -d "${RUNNER_TEMP%/}/quickstart-service.XXXXXXXX")"
           export TMPDIR
+          export HOME="$TMPDIR/home"
+          mkdir "$HOME"
           export XDG_DATA_HOME="$TMPDIR/data" XDG_CONFIG_HOME="$TMPDIR/config"
           export SYSTEMCTL_MARKER="$TMPDIR/systemctl-called"
           mkdir "$TMPDIR/bin"
@@ -65,13 +50,26 @@ jobs:
           SYSTEMCTL
           chmod 700 "$TMPDIR/bin/systemctl"
           export PATH="$TMPDIR/bin:$PATH"
-          bash install.sh --prepare-service
+          touch "$TMPDIR/unavailable-cache"
+          export XDG_CACHE_HOME="$TMPDIR/unavailable-cache"
+          bash -n install.sh
+          started=$SECONDS
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
+            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" | bash
+          test "$((SECONDS - started))" -lt 300
           work="$XDG_DATA_HOME/soulsteads-agent-skillstore"
           unit="$XDG_CONFIG_HOME/systemd/user/soulsteads-agent-skillstore.service"
+          "$HOME/.local/bin/soulsteads-skillstore" --help >/dev/null
+          "$HOME/.local/bin/skillstore" --help >/dev/null
+          test ! -e "$unit"
+          test ! -e "$work/registry"
+          test ! -e "$SYSTEMCTL_MARKER"
+          bash install.sh --prepare-service
           test ! -e "$SYSTEMCTL_MARKER"
           test "$(stat -c '%a' "$work/local-agent.token")" = 600
+          test "$(stat -c '%a' "$work/local-reviewer.token")" = 600
           grep -F -- '"--host" "127.0.0.1" "--port" "8765" "--private-read"' "$unit"
-          sha256sum "$unit" "$work/local-agent.token" > "$TMPDIR/prepared.sha256"
+          sha256sum "$unit" "$work/local-agent.token" "$work/local-reviewer.token" > "$TMPDIR/prepared.sha256"
           if bash install.sh --prepare-service; then
             printf '%s\n' 'A repeated prepare must refuse an existing service.' >&2
             exit 1
@@ -90,8 +88,11 @@ jobs:
             printf '%s\n' 'Private catalog search unexpectedly accepted an unauthenticated request.' >&2
             exit 1
           fi
-          SKILLSTORE_TOKEN="$(cat "$work/local-agent.token")" "$work/venv/bin/soulsteads-skillstore" \
-            --store 'http://127.0.0.1:8765' search
+          for actor in local-agent local-reviewer; do
+            SKILLSTORE_TOKEN="$(cat "$work/$actor.token")" "$work/venv/bin/soulsteads-skillstore" \
+              --store 'http://127.0.0.1:8765' search > "$TMPDIR/$actor.json"
+            python3 -c 'import json,sys; assert json.load(sys.stdin) == []' < "$TMPDIR/$actor.json"
+          done
 
       - name: Set runner-local build paths
         run: |
@@ -169,22 +170,18 @@ jobs:
         with:
           version: "0.11.28"
           enable-cache: false
-      - name: Verify the standalone Bash quickstart
-        env:
-          QUICKSTART_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          QUICKSTART_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify Bash installs the stable CLI without a service
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CI_REVISION"
-          TMPDIR="$(mktemp -d "${RUNNER_TEMP%/}/quickstart-ci.XXXXXXXX")"
-          export TMPDIR
-          started=$SECONDS
           bash -n install.sh
-          curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
-            "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" -o "$TMPDIR/install.sh"
-          cmp install.sh "$TMPDIR/install.sh"
-          bash tests/standalone-install.sh "$TMPDIR/install.sh"
-          test "$((SECONDS - started))" -lt 300
+          work="$(mktemp -d /private/tmp/skillstore-install.XXXXXXXX)"
+          export HOME="$work/home" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
+          mkdir "$HOME"
+          bash install.sh
+          "$HOME/.local/bin/soulsteads-skillstore" --help >/dev/null
+          "$HOME/.local/bin/skillstore" --help >/dev/null
+          test ! -e "$XDG_DATA_HOME/soulsteads-agent-skillstore/registry"
+          test ! -e "$HOME/Library/LaunchAgents"
 
       - name: Qualify installed wheel and sdist on macOS
         run: |

@@ -7,7 +7,7 @@
 On Linux or macOS, run this as your own user. You'll need Python 3.11+, `curl`, `uv`, and network access to GitHub and the Python package index.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
 ```
 
 This installs the checksum-pinned stable v0.3.0 CLI in your private data
@@ -22,18 +22,25 @@ To set up the actual private browser catalog and API as a Linux user service,
 run from a login session with systemd user services:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash)
 ```
 
-If the Bash installer already installed the CLI, this reuses it. The installer
-prints the new registry's address (`http://127.0.0.1:8765/`) and separate
+If the Bash installer already installed the stable CLI (including in the previous
+versioned location), this reuses it without downloading packages or creating
+another environment. The installer prints the new registry's address
+(`http://127.0.0.1:8765/`) and separate
 mode-0600 agent and reviewer token files. Open the URL on the same computer,
 enter the reviewer token, and choose **Connect**. Start adding your own
 skills; the registry is empty. Existing registries and services are never
 overwritten.
 
-Use `--prepare-service` in place of `--service` to prepare the registry and
-unit without starting systemd. Use the printed command when ready. To run
+To prepare the registry and unit without starting systemd, run:
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --prepare-service)
+```
+
+Use the printed command when ready. To run
 without a service manager, or on macOS, follow the
 [private registry guide](usage.md#shared-registries) and optional
 [macOS service steps](usage.md#macos-launchd).
@@ -60,6 +67,14 @@ real path in the unit. No `uv` or package reinstall is needed. Use
 `--prepare-service` in place of `--service` to write the setup without
 starting it. Review the service path after a Homebrew upgrade before
 removing the prior keg.
+
+### Try a disposable demo
+
+Pass `--demo` to `install.sh` to install the stable CLI into a temporary
+directory and run through a sample submission and review. Pass `--installed`
+instead to run the demo with `soulsteads-skillstore` already on `PATH`. Both
+leave the demo directory for inspection without starting a service or
+installing a skill into your active skill root.
 
 ## Install from source
 

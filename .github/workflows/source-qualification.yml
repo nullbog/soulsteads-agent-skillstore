@@ -94,6 +94,9 @@ jobs:
             python3 -c 'import json,sys; assert json.load(sys.stdin) == []' < "$TMPDIR/$actor.json"
           done
 
+      - name: Verify standalone CLI, opt-in demos, and prepare-only compatibility
+        run: bash tests/standalone-install.sh
+
       - name: Verify no-uv service setup from the packaged launcher
         run: bash tests/installed-launcher.sh
 
@@ -173,18 +176,11 @@ jobs:
         with:
           version: "0.11.28"
           enable-cache: false
-      - name: Verify Bash installs the stable CLI without a service
+      - name: Verify standalone CLI and opt-in demos
         run: |
           set -euo pipefail
           bash -n install.sh
-          work="$(mktemp -d /private/tmp/skillstore-install.XXXXXXXX)"
-          export HOME="$work/home" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
-          mkdir "$HOME"
-          bash install.sh
-          "$HOME/.local/bin/soulsteads-skillstore" --help >/dev/null
-          "$HOME/.local/bin/skillstore" --help >/dev/null
-          test ! -e "$XDG_DATA_HOME/soulsteads-agent-skillstore/registry"
-          test ! -e "$HOME/Library/LaunchAgents"
+          TMPDIR=/private/tmp bash tests/standalone-install.sh
 
       - name: Qualify installed wheel and sdist on macOS
         run: |

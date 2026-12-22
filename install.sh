@@ -5,6 +5,35 @@ umask 077
 die() { printf '%s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "Required command not found: $1"; }
 
+run_demo() {
+  local cli=$1 work=$2 mode=$3 registry="$2/registry" token_file
+  printf 'Private demo directory: %s\n' "$work"
+  mkdir "$work/demo-skill"
+  cat > "$work/demo-skill/SKILL.md" <<'SKILL'
+---
+name: demo-skill
+description: Summarize a short note in one sentence.
+---
+Read the note and write one sentence that preserves its main point.
+SKILL
+  "$cli" init "$registry" --reviewer demo-reviewer
+  "$cli" --store "$registry" --actor demo-author submit "$work/demo-skill" 1.0.0 \
+    --source https://example.org/demo-skills.git --revision quickstart-v1
+  "$cli" --store "$registry" --actor demo-reviewer review demo-skill 1.0.0 approve \
+    --note 'Reviewed the demonstration instructions'
+  "$cli" --store "$registry" search demo-skill
+  "$cli" --store "$registry" inspect demo-skill --version 1.0.0
+  printf 'Ready registry: %s\n' "$registry"
+  printf 'Search again: %q --store %q search demo-skill\n' "$cli" "$registry"
+  if [[ $mode == demo ]]; then
+    token_file="$work/demo-browser.token"
+    printf 'Optional browser demo (copy both commands):\n'
+    printf '  %q --store %q --kind agent token demo-browser --token-file %q\n' "$cli" "$registry" "$token_file"
+    printf '  %q --store %q serve --host 127.0.0.1 --port 8765 --private-read\n' "$cli" "$registry"
+  fi
+  printf 'Quickstart completed in %s seconds (elapsed).\n' "$SECONDS"
+}
+
 # Keep setup inside a complete function definition so a truncated stream
 # does not start installing before Bash has parsed the full script.
 main() {
@@ -12,6 +41,7 @@ mode=cli
 installed_cli=''
 case "${1-}" in
   "") [[ $# == 0 ]] || die 'See --help.' ;;
+  --demo|--installed) [[ $# == 1 ]] || die 'See --help.'; mode=${1#--} ;;
   --service|--prepare-service)
     mode=${1#--}
     if [[ $# == 3 && $2 == --installed-cli && -n $3 ]]; then
@@ -23,11 +53,14 @@ case "${1-}" in
   -h|--help)
     [[ $# == 1 ]] || die 'See --help.'
     cat <<'HELP'
-Usage: bash install.sh [--service|--prepare-service [--installed-cli /path/to/soulsteads-skillstore]]
+Usage: bash install.sh [--demo | --installed | {--service | --prepare-service} [--installed-cli /path/to/soulsteads-skillstore]]
 
 Install the stable Skillstore CLI on Linux or macOS, without cloning or
 building. No registry is created and no service is started by default.
 Requires Python 3.11+, curl, uv, and network access.
+
+  --demo             Run a disposable review demo with the stable release.
+  --installed        Run the demo using soulsteads-skillstore already on PATH.
 
 On Linux with systemd user services:
   --service          Set up a private registry and start the catalog/API.
@@ -43,17 +76,30 @@ HELP
 esac
 
 SECONDS=0
+if [[ $mode == installed ]]; then
+  need soulsteads-skillstore
+  cli=$(command -v soulsteads-skillstore)
+  work=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-agent-skillstore.XXXXXXXX")
+  run_demo "$cli" "$(cd "$work" && pwd -P)" "$mode"
+  return 0
+fi
+
+service=false
+if [[ $mode == service || $mode == prepare-service ]]; then
+  service=true
+fi
 platform=$(uname -s)
 case "$platform" in
   Linux) ;;
-  Darwin) [[ $mode == cli ]] || die 'Service setup here is Linux-only. See the macOS setup in docs/quickstart.md.' ;;
+  Darwin) [[ $service == false ]] || die 'Service setup here is Linux-only. See the macOS setup in docs/quickstart.md.' ;;
   *) die 'This installer supports Linux and macOS.' ;;
 esac
-[[ $EUID != 0 ]] || die 'Install Skillstore as your normal user, without sudo.'
+[[ $mode == demo || $EUID != 0 ]] || die 'Install Skillstore as your normal user, without sudo.'
+version=0.3.0
 config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
 base=${XDG_DATA_HOME:-"$HOME/.local/share"}
 bin="$HOME/.local/bin"
-[[ $base == /* && $config_home == /* && $bin == /* ]] || die 'HOME, XDG_DATA_HOME, and XDG_CONFIG_HOME must be absolute paths.'
+[[ $mode == demo || ( $base == /* && $config_home == /* && $bin == /* ) ]] || die 'HOME, XDG_DATA_HOME, and XDG_CONFIG_HOME must be absolute paths.'
 unit="$config_home/systemd/user/soulsteads-agent-skillstore.service"
 work="$base/soulsteads-agent-skillstore"
 cli="$work/venv/bin/soulsteads-skillstore"
@@ -61,9 +107,15 @@ registry="$work/registry"
 token_file="$work/local-agent.token"
 reviewer_token="$work/local-reviewer.token"
 
+# The previous default installer published a versioned CLI outside the service
+# state directory. Check that exact installation, not an arbitrary PATH entry.
+versioned_cli="$base/soulsteads-agent-skillstore-cli/stable-v$version/venv/bin/soulsteads-skillstore"
+if [[ $service == true && -z $installed_cli && ( -e $versioned_cli || -L $versioned_cli ) ]]; then
+  cli=$versioned_cli
+fi
 reuse=false
-if [[ -n $installed_cli || -e $work || -L $work ]]; then
-  [[ $mode != cli && ! -L $work ]] ||
+if [[ $mode != demo && ( -n $installed_cli || -e $work || -L $work || $cli == "$versioned_cli" ) ]]; then
+  [[ $service == true && ! -L $work ]] ||
     die "Refusing to reuse $work; existing files were not changed."
   if [[ -e $work ]]; then
     [[ -d $work && -O $work ]] || die "Refusing to reuse unowned or invalid directory $work."
@@ -79,7 +131,7 @@ if [[ -n $installed_cli || -e $work || -L $work ]]; then
   python="${cli%/*}/python"
   [[ ${cli##*/} == soulsteads-skillstore && -f $cli && -x $cli && -x $python ]] ||
     die 'Use the canonical soulsteads-skillstore launcher from a trusted stable install.'
-  if ! "$python" -I - "$cli" <<'CHECK'
+  if ! "$python" -I - "$cli" "$version" <<'CHECK'
 import shlex
 import sys
 from importlib.metadata import distribution
@@ -114,7 +166,7 @@ try:
     if (sys.version_info < (3, 11)
             or Path(sys.prefix).resolve() != prefix_dir
             or not Path(installed.locate_file("")).resolve().is_relative_to(prefix_dir)
-            or installed.version != "0.3.0"
+            or installed.version != sys.argv[2]
             or not any(ep.group == "console_scripts" and ep.name == "soulsteads-skillstore"
                        and ep.value == "skillstore.cli:main" for ep in installed.entry_points)):
         raise ValueError("not the expected installed release")
@@ -134,7 +186,7 @@ else
     die 'Python 3.11 or newer is required.'
 fi
 
-if [[ $mode != cli ]]; then
+if [[ $service == true ]]; then
   for path in "$unit" "$registry" "$token_file" "$reviewer_token"; do
     [[ ! -e $path && ! -L $path ]] || die "Refusing to replace existing Skillstore setup: $path."
   done
@@ -156,16 +208,18 @@ if [[ $reuse == true ]]; then
     mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
   fi
 else
-  for path in "$bin/soulsteads-skillstore" "$bin/skillstore"; do
-    [[ ! -e $path && ! -L $path ]] || die "Refusing to replace $path."
-  done
+  if [[ $mode != demo ]]; then
+    for path in "$bin/soulsteads-skillstore" "$bin/skillstore"; do
+      [[ ! -e $path && ! -L $path ]] || die "Refusing to replace $path."
+    done
+  fi
   stage=$(mktemp -d "${TMPDIR:-/tmp}/skillstore-release.XXXXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
-  asset='soulsteads_agent_skillstore-0.3.0-py3-none-any.whl'
+  asset="soulsteads_agent_skillstore-$version-py3-none-any.whl"
   expected='70efbbc1ad1e16b1449aa57c8b2a346a86666d14230c26d616aeb3e4e1d83e82'
   curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
       --connect-timeout 15 --max-time 90 \
-      "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v0.3.0/$asset" \
+      "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v$version/$asset" \
       --output "$stage/$asset"
   "$python" - "$stage/$asset" "$expected" <<'PY'
 import hashlib
@@ -176,22 +230,30 @@ with open(sys.argv[1], "rb") as artifact:
 if actual != sys.argv[2]:
     sys.exit("Release wheel checksum mismatch; refusing to install.")
 PY
-  mkdir -p -- "$base"
-  mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
+  if [[ $mode == demo ]]; then
+    work=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-agent-skillstore.XXXXXXXX")
+  else
+    mkdir -p -- "$base"
+    mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
+    printf 'Private Skillstore directory: %s\n' "$work"
+  fi
   work=$(cd "$work" && pwd -P)
   cli="$work/venv/bin/soulsteads-skillstore"
-  printf 'Private Skillstore directory: %s\n' "$work"
   mv -- "$stage/$asset" "$work/$asset"
   rmdir -- "$stage"
   trap - EXIT
   UV_CACHE_DIR="$work/uv-cache" uv --no-config --no-python-downloads venv --python "$python" "$work/venv"
   UV_CACHE_DIR="$work/uv-cache" uv --no-config pip install --python "$work/venv/bin/python" "$work/$asset"
+  if [[ $mode == demo ]]; then
+    run_demo "$cli" "$work" "$mode"
+    return 0
+  fi
   mkdir -p -- "$bin"
   ln -s "$cli" "$bin/soulsteads-skillstore"
   ln -s "$work/venv/bin/skillstore" "$bin/skillstore"
 fi
 
-if [[ -n $installed_cli ]]; then
+if [[ $reuse == true ]]; then
   printf 'Reusing installed Skillstore CLI: %s\n' "$cli"
 else
   printf 'Skillstore CLI: %s\n' "$bin/soulsteads-skillstore"

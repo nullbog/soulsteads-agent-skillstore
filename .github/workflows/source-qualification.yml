@@ -94,6 +94,9 @@ jobs:
             python3 -c 'import json,sys; assert json.load(sys.stdin) == []' < "$TMPDIR/$actor.json"
           done
 
+      - name: Verify no-uv service setup from the packaged launcher
+        run: bash tests/installed-launcher.sh
+
       - name: Set runner-local build paths
         run: |
           set -euo pipefail

@@ -37,7 +37,7 @@ Browse reviewed skills and see which versions are ready to use. This desktop scr
 (set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service)
 ```
 
-Open the URL it prints and sign in with the reviewer token from the private file. Your registry starts empty, ready for your skills.
+Open the URL it prints and sign in with the reviewer token from the private file. Your registry starts empty, ready for your skills. Already installed via Homebrew? [Reuse that CLI for the service](docs/quickstart.md#use-a-homebrew-installed-cli).
 
 **CLI only (Linux or macOS):**
 

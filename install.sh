@@ -9,13 +9,21 @@ need() { command -v "$1" >/dev/null || die "Required command not found: $1"; }
 # does not start installing before Bash has parsed the full script.
 main() {
 mode=cli
+installed_cli=''
 case "${1-}" in
   "") [[ $# == 0 ]] || die 'See --help.' ;;
-  --service|--prepare-service) [[ $# == 1 ]] || die 'See --help.'; mode=${1#--} ;;
+  --service|--prepare-service)
+    mode=${1#--}
+    if [[ $# == 3 && $2 == --installed-cli && -n $3 ]]; then
+      installed_cli=$3
+    elif [[ $# != 1 ]]; then
+      die 'See --help.'
+    fi
+    ;;
   -h|--help)
     [[ $# == 1 ]] || die 'See --help.'
     cat <<'HELP'
-Usage: bash install.sh [--service|--prepare-service]
+Usage: bash install.sh [--service|--prepare-service [--installed-cli /path/to/soulsteads-skillstore]]
 
 Install the stable Skillstore CLI on Linux or macOS, without cloning or
 building. No registry is created and no service is started by default.
@@ -24,6 +32,8 @@ Requires Python 3.11+, curl, uv, and network access.
 On Linux with systemd user services:
   --service          Set up a private registry and start the catalog/API.
   --prepare-service  Set up the same registry and unit without starting it.
+  --installed-cli    Reuse the specified trusted stable v0.3.0 launcher
+                     (for example from Homebrew) without installing packages.
 
 Neither mode replaces an existing registry, unit, or CLI installation.
 See https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/quickstart.md
@@ -40,13 +50,6 @@ case "$platform" in
   *) die 'This installer supports Linux and macOS.' ;;
 esac
 [[ $EUID != 0 ]] || die 'Install Skillstore as your normal user, without sudo.'
-need curl
-need python3
-need uv
-python=$(command -v python3)
-"$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
-  die 'Python 3.11 or newer is required.'
-
 config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
 base=${XDG_DATA_HOME:-"$HOME/.local/share"}
 bin="$HOME/.local/bin"
@@ -57,6 +60,79 @@ cli="$work/venv/bin/soulsteads-skillstore"
 registry="$work/registry"
 token_file="$work/local-agent.token"
 reviewer_token="$work/local-reviewer.token"
+
+reuse=false
+if [[ -n $installed_cli || -e $work || -L $work ]]; then
+  [[ $mode != cli && ! -L $work ]] ||
+    die "Refusing to reuse $work; existing files were not changed."
+  if [[ -e $work ]]; then
+    [[ -d $work && -O $work ]] || die "Refusing to reuse unowned or invalid directory $work."
+  fi
+  if [[ -n $installed_cli ]]; then
+    [[ $installed_cli == /* ]] || die 'Supply an absolute --installed-cli path.'
+    cli=$installed_cli
+  fi
+  # Brew links its wheel launcher from libexec/stable/bin. Resolve the
+  # selected symlink and verify that the launcher uses that exact venv.
+  cli=$(readlink -f -- "$cli") ||
+    die 'Could not resolve the installed Skillstore launcher.'
+  python="${cli%/*}/python"
+  [[ ${cli##*/} == soulsteads-skillstore && -f $cli && -x $cli && -x $python ]] ||
+    die 'Use the canonical soulsteads-skillstore launcher from a trusted stable install.'
+  if ! "$python" -I - "$cli" <<'CHECK'
+import shlex
+import sys
+from importlib.metadata import distribution
+from pathlib import Path
+
+try:
+    launcher = Path(sys.argv[1])
+    with launcher.open(encoding="utf-8") as handle:
+        raw = handle.read(8193)
+    if len(raw) > 8192:
+        raise ValueError("not a Python console script")
+    lines = raw.splitlines()
+    if lines[0] == "#!/bin/sh":
+        # pip wraps its console script when the interpreter path needs quoting.
+        prefix, suffix = chr(39) * 3 + "exec' ", ' "$0" "$@"'
+        if not lines[1].startswith(prefix) or not lines[1].endswith(suffix):
+            raise ValueError("unrecognized launcher")
+        interpreter, = shlex.split(lines[1][len(prefix):-len(suffix)])
+    elif lines[0].startswith("#!"):
+        interpreter = lines[0][2:]
+    else:
+        raise ValueError("not a Python console script")
+    interpreter = Path(interpreter)
+    if (not interpreter.is_absolute()
+            or interpreter.parent != launcher.parent
+            or not interpreter.samefile(sys.executable)
+            or "from skillstore.cli import main" not in lines):
+        raise ValueError("unexpected launcher interpreter or entry point")
+
+    installed = distribution("soulsteads-agent-skillstore")
+    prefix_dir = launcher.parent.parent.resolve()
+    if (sys.version_info < (3, 11)
+            or Path(sys.prefix).resolve() != prefix_dir
+            or not Path(installed.locate_file("")).resolve().is_relative_to(prefix_dir)
+            or installed.version != "0.3.0"
+            or not any(ep.group == "console_scripts" and ep.name == "soulsteads-skillstore"
+                       and ep.value == "skillstore.cli:main" for ep in installed.entry_points)):
+        raise ValueError("not the expected installed release")
+except (OSError, ValueError, ImportError, IndexError):
+    sys.exit(1)
+CHECK
+  then
+    die 'The installed launcher must belong to the stable Soulsteads Skillstore v0.3.0 environment.'
+  fi
+  reuse=true
+else
+  need curl
+  need python3
+  need uv
+  python=$(command -v python3)
+  "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
+    die 'Python 3.11 or newer is required.'
+fi
 
 if [[ $mode != cli ]]; then
   for path in "$unit" "$registry" "$token_file" "$reviewer_token"; do
@@ -74,11 +150,11 @@ if [[ $mode != cli ]]; then
   fi
 fi
 
-if [[ -e $work || -L $work ]]; then
-  [[ $mode != cli && ! -L $work && -O $work && -x $cli ]] ||
-    die "Refusing to reuse $work; existing files were not changed."
-  "$work/venv/bin/python" -I -c 'from importlib.metadata import version; import sys; sys.exit(version("soulsteads-agent-skillstore") != "0.3.0")' ||
-    die 'The existing CLI is not the stable v0.3.0 release expected by this installer.'
+if [[ $reuse == true ]]; then
+  if [[ ! -d $work ]]; then
+    mkdir -p -- "$base"
+    mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
+  fi
 else
   for path in "$bin/soulsteads-skillstore" "$bin/skillstore"; do
     [[ ! -e $path && ! -L $path ]] || die "Refusing to replace $path."
@@ -110,11 +186,15 @@ PY
   ln -s "$work/venv/bin/skillstore" "$bin/skillstore"
 fi
 
-printf 'Skillstore CLI: %s\n' "$bin/soulsteads-skillstore"
-case ":$PATH:" in
-  *":$bin:"*) ;;
-  *) printf 'To use the CLI by name in this shell: export PATH=%q:$PATH\n' "$bin" ;;
-esac
+if [[ -n $installed_cli ]]; then
+  printf 'Reusing installed Skillstore CLI: %s\n' "$cli"
+else
+  printf 'Skillstore CLI: %s\n' "$bin/soulsteads-skillstore"
+  case ":$PATH:" in
+    *":$bin:"*) ;;
+    *) printf 'To use the CLI by name in this shell: export PATH=%q:$PATH\n' "$bin" ;;
+  esac
+fi
 if [[ $mode == cli ]]; then
   printf 'No registry or service was started. To set up your own registry: https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/quickstart.md#start-your-own-registry\n'
   printf 'Installed in %s seconds (elapsed).\n' "$SECONDS"

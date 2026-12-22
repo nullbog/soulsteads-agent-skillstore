@@ -44,6 +44,23 @@ Stop a Linux user service with
 `systemctl --user disable --now soulsteads-agent-skillstore.service`.
 For remote access, first set up [private access](usage.md#connect-from-another-machine).
 
+### Use a Homebrew-installed CLI
+
+On Linux, use a trusted stable v0.3.0 Homebrew install instead of downloading
+another copy of Skillstore:
+
+```bash
+launcher="$(brew --prefix soulsteads-agent-skillstore)/bin/soulsteads-skillstore"
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service --installed-cli "$launcher")
+```
+
+Only the setup script is fetched. It checks the selected stable installation,
+creates the same private registry and tokens, and records that launcher's
+real path in the unit. No `uv` or package reinstall is needed. Use
+`--prepare-service` in place of `--service` to write the setup without
+starting it. Review the service path after a Homebrew upgrade before
+removing the prior keg.
+
 ## Install from source
 
 Prefer Docker or Podman? See the [container deployment guide](containers.md).

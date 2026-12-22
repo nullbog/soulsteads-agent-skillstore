@@ -18,9 +18,9 @@ where a particular command can run with an older loader.
 
 Add each chosen prefix's `bin` to PATH. The preview does not own the stable
 command names. Use a distinct explicit registry store for preview testing.
-The existing `install.sh` remains the pinned stable wheel quickstart for
-its original release. Use the channel installer for the versions above.
-Neither installer starts a service.
+The root `install.sh` runs a [disposable stable wheel demo](quickstart.md#try-a-disposable-registry-with-bash)
+by default. Use the channel installer for a permanent CLI install at a
+separate prefix. Neither default path starts a service automatically.
 
 In Bash on Intel macOS with existing Python.org 3.12 or older OpenSSL command
 links, install the Brew dependencies without linking them globally before

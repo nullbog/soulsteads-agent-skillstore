@@ -30,7 +30,7 @@ into any active skill root or change global packages.
 --service installs and starts the private loopback API as a Linux systemd
 user service. It needs a working user manager and free port 8765.
 --prepare-service writes the same private registry, token file, and unit
-without starting systemd. Neither serves a browser UI in this release.
+without starting systemd. The running service offers a private browser catalog and API.
 HELP
     exit 0 ;;
   *) die 'See --help.' ;;
@@ -76,11 +76,11 @@ else
   printf 'Private demo directory: %s\n' "$work"
 fi
 if [[ $mode != installed ]]; then
-  asset='soulsteads_agent_skillstore-0.2.0-py3-none-any.whl'
-  expected='b59bcdb402f39108e3a83d6ca9dfaf4763b3a448b1762f1762a7ac1e168159b9'
+  asset='soulsteads_agent_skillstore-0.3.0-py3-none-any.whl'
+  expected='70efbbc1ad1e16b1449aa57c8b2a346a86666d14230c26d616aeb3e4e1d83e82'
   curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
     --connect-timeout 15 --max-time 90 \
-    "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v0.2.0/$asset" \
+    "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v0.3.0/$asset" \
     --output "$work/$asset"
   "$python" - "$work/$asset" "$expected" <<'PY'
 import hashlib
@@ -91,7 +91,7 @@ with open(sys.argv[1], "rb") as artifact:
 if actual != sys.argv[2]:
     sys.exit("Release wheel checksum mismatch; refusing to install.")
 PY
-  uv --no-config --no-python-downloads venv --python "$python" "$work/venv"
+  UV_CACHE_DIR="$work/uv-cache" uv --no-config --no-python-downloads venv --python "$python" "$work/venv"
   UV_CACHE_DIR="$work/uv-cache" uv --no-config pip install --python "$work/venv/bin/python" "$work/$asset"
   cli="$work/venv/bin/soulsteads-skillstore"
 fi
@@ -104,7 +104,7 @@ if [[ $mode == service || $mode == prepare-service ]]; then
   "$cli" --store "$registry" --kind agent token local-agent --token-file "$token_file"
   "$cli" --store "$registry" service install --user >/dev/null
   printf 'Skillstore CLI: %s\n' "$cli"
-  printf 'API: %s (health: %s/v1/health)\n' "$url" "$url"
+  printf 'Browser catalog and API: %s (health: %s/v1/health)\n' "$url" "$url"
   printf 'Private access token file: %s\n' "$token_file"
   # Print a command the operator can run without reading the token here.
   # shellcheck disable=SC2016
@@ -148,6 +148,13 @@ registry="$work/registry"
 "$cli" --store "$registry" inspect demo-skill --version 1.0.0
 printf 'Ready registry: %s\n' "$registry"
 printf 'Search again: %q --store %q search demo-skill\n' "$cli" "$registry"
+if [[ $mode == release ]]; then
+  token_file="$work/demo-browser.token"
+  printf 'Optional browser demo (copy both commands):\n'
+  printf '  %q --store %q --kind agent token demo-browser --token-file %q\n' "$cli" "$registry" "$token_file"
+  printf '  %q --store %q serve --host 127.0.0.1 --port 8765 --private-read\n' "$cli" "$registry"
+  printf 'If port 8765 is free, open http://127.0.0.1:8765/ on this computer. Enter the token from %s privately. Stop with Ctrl-C.\n' "$token_file"
+fi
 printf 'Quickstart completed in %s seconds (elapsed).\n' "$SECONDS"
 }
 

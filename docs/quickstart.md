@@ -9,9 +9,7 @@ agent harness, or other Soulsteads tool is required.
 
 ## Install Skillstore
 
-For a published build, see the [v0.2.0 release](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/v0.2.0)
-and its [quickstart](https://github.com/soulsteads/soulsteads-agent-skillstore/blob/v0.2.0/README.md#quickstart).
-The browser dashboard is available on `main` and is not included in v0.2.0.
+The [stable v0.3.0 release](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/v0.3.0) includes the browser catalog. The Bash demo below uses that release; for a permanent CLI install, see [packages and Homebrew](release-channels.md).
 See [support and release checks](support.md) for platform and version details.
 
 ## Try a disposable registry with Bash
@@ -24,11 +22,19 @@ Python package index.
 (set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
 ```
 
-The script verifies the released v0.2.0 wheel's SHA-256, installs it and PyYAML
+The script verifies the released v0.3.0 wheel's SHA-256, installs it and PyYAML
 into a private virtual environment, and submits, approves, and finds one sample
 skill version. It prints the temporary registry path and elapsed time. It
-leaves active skill roots and global packages alone. Remove the printed demo
-directory when you finish.
+leaves active skill roots and global packages alone.
+
+To see the sample in your browser, copy the two **Optional browser demo**
+commands the installer printed. The first creates a private demo token file;
+the second starts a private catalog in your terminal. Open
+`http://127.0.0.1:8765/` on the same machine, enter the token from that file,
+select **View skill** on **demo-skill** in **Global catalog**, then open
+**Read skill instructions**. If port 8765 is busy, pick
+another unused port in both the command and browser address. Stop the server
+with Ctrl-C, then remove the printed demo directory when you're done.
 
 If the canonical `soulsteads-skillstore` command is already on your PATH, use
 `bash install.sh --installed` to run the same demo without a download. See the
@@ -46,8 +52,8 @@ without contacting a service manager.
 
 Use `--service` to prepare and start the service on Linux when a systemd user
 manager is available and port 8765 is free. The service uses an authenticated
-JSON API on `127.0.0.1`. The published v0.2.0 wheel does not include the browser
-dashboard. The script prints the health URL and token file location. It
+JSON API and browser catalog on `127.0.0.1`. The script prints the catalog
+address, health URL, and private token file location. It
 refuses to overwrite an existing unit or service data directory. Stop an
 activated unit with `systemctl --user disable --now soulsteads-agent-skillstore.service`.
 

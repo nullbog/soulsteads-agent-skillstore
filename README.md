@@ -25,7 +25,7 @@ The [browser catalog](docs/usage.md#browse-the-registry-in-a-browser) is for bro
 
 ## Skillstore in action
 
-Browse reviewed skills and see which versions are ready to use. This desktop screenshot uses a demo registry running the dashboard on `main`.
+Browse reviewed skills and see which versions are ready to use. This desktop screenshot shows a demo registry. The browser catalog is included in the stable release.
 
 ![Skillstore’s desktop catalog showing three sample skills and their reviewed versions.](assets/skillstore-catalog.jpg)
 

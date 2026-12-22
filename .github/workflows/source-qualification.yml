@@ -38,6 +38,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CI_REVISION"
           TMPDIR="$(mktemp -d "${RUNNER_TEMP%/}/quickstart-ci.XXXXXXXX")"
           export TMPDIR
+          # A first run must not depend on a writable shared uv cache.
+          touch "$TMPDIR/unavailable-cache"
+          export XDG_CACHE_HOME="$TMPDIR/unavailable-cache"
           started=$SECONDS
           bash -n install.sh
           curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
@@ -87,6 +90,8 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
           curl -q -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 25 'http://127.0.0.1:8765/v1/health'
+          curl -q -fsS 'http://127.0.0.1:8765/' > "$TMPDIR/catalog.html"
+          grep -qF 'Skillstore access token' "$TMPDIR/catalog.html"
           if SKILLSTORE_TOKEN='' "$work/venv/bin/soulsteads-skillstore" --store 'http://127.0.0.1:8765' search; then
             printf '%s\n' 'Private catalog search unexpectedly accepted an unauthenticated request.' >&2
             exit 1

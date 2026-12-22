@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 
+from . import __version__
 from . import package as pkg
 from .errors import NotFound, SkillstoreError, UsageError
 from .install import Installation
@@ -55,6 +56,7 @@ def git_location(args):
 
 def parser():
     p = argparse.ArgumentParser(description="Discover and manage agent skills in a local catalog. See docs/usage.md", prog="soulsteads-skillstore")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--store", default=os.environ.get("SKILLSTORE_STORE"))
     p.add_argument("--actor", default=os.environ.get("SKILLSTORE_ACTOR"))
     p.add_argument("--kind", choices=["human", "agent", "service"], default="human")

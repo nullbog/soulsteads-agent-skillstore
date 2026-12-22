@@ -163,12 +163,18 @@ test -f "$extract/usr/share/doc/$PACKAGE/NOTICE"
 test ! -e "$extract/lib/systemd"
 test ! -e "$extract/usr/lib/systemd"
 # Run only extracted bytes, from outside the source checkout and with an isolated home.
+package_version=$(env -i PATH="/usr/bin:/bin" HOME="$smoke_home" PYTHONNOUSERSITE=1 \
+    PYTHONPATH="$extract/usr/lib/python3/dist-packages${SMOKE_PYTHONPATH:+:$SMOKE_PYTHONPATH}" \
+    /usr/bin/python3 -c 'from importlib.metadata import version; import sys; print(version(sys.argv[1]))' "$PROJECT")
 for entrypoint in $ENTRYPOINTS; do
     (
         cd -- "$smoke_cwd"
         env -i PATH="/usr/bin:/bin" HOME="$smoke_home" PYTHONNOUSERSITE=1 \
             PYTHONPATH="$extract/usr/lib/python3/dist-packages${SMOKE_PYTHONPATH:+:$SMOKE_PYTHONPATH}" \
             "$extract/usr/bin/$entrypoint" --help >/dev/null
+        test "$(env -i PATH="/usr/bin:/bin" HOME="$smoke_home" PYTHONNOUSERSITE=1 \
+            PYTHONPATH="$extract/usr/lib/python3/dist-packages${SMOKE_PYTHONPATH:+:$SMOKE_PYTHONPATH}" \
+            "$extract/usr/bin/$entrypoint" --version)" = "soulsteads-skillstore $package_version"
     )
 done
 env -i PATH="/usr/bin:/bin" HOME="$smoke_home" PYTHONNOUSERSITE=1 \

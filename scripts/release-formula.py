@@ -77,6 +77,8 @@ def main():
     text += ["  end", "  test do", f'    system bin/"{command}", "--help"']
     if stable:
         text += [
+            f'    assert_equal "soulsteads-skillstore {args.version}", shell_output("#{{bin}}/soulsteads-skillstore --version").strip',
+            f'    assert_equal "soulsteads-skillstore {args.version}", shell_output("#{{bin}}/skillstore --version").strip',
             '    system libexec/"stable/bin/python", "-I", "-c",',
             '           "import pathlib, sys, yaml; assert pathlib.Path(yaml.__file__).resolve().is_relative_to(sys.prefix)"',
         ]

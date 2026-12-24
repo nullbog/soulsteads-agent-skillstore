@@ -123,6 +123,36 @@ def test_browser_operator_visual_contract(tmp_path):
             browser.close()
 
 
+@pytest.mark.skipif(bool(os.getenv('SKILLSTORE_TEST_NATIVE')), reason='browser sessions are supported by the Python service')
+def test_browser_connection_survives_reload_until_disconnect(tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url, api.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+        page = browser.new_page()
+        page.goto(url)
+        page.get_by_label('Skillstore access token').fill(token)
+        page.get_by_role('button', name='Connect', exact=True).click()
+        administration = page.locator('[data-section="administration"]')
+        api.expect(administration).to_be_visible()
+
+        page.reload()
+        api.expect(administration).to_be_visible()
+        api.expect(page.get_by_role('heading', name='Skill catalog')).to_be_visible()
+        api.expect(page.get_by_role('button', name='Connect', exact=True)).not_to_be_visible()
+        assert page.evaluate('document.cookie') == ''
+        assert not page.evaluate('value => JSON.stringify(sessionStorage).includes(value)', token)
+
+        page.get_by_role('button', name='Disconnect').click()
+        api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_enabled()
+        page.reload()
+        api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_visible()
+        api.expect(administration).not_to_be_visible()
+        assert not page.context.cookies()
+        browser.close()
+
+
 def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
@@ -225,7 +255,8 @@ def test_browser_review_and_withdraw(tmp_path):
             form.get_by_role('button', name='Withdraw release').click()
             browser_api.expect(page.locator('#status')).to_have_text('Registry updated.')
             assert store.release('sample-skill', '1.0.0')['status'] == 'withdrawn'
-            assert page.evaluate('Object.keys(localStorage).length + Object.keys(sessionStorage).length') == 0
+            assert page.evaluate('localStorage.length') == 0
+            assert not page.evaluate('value => JSON.stringify(sessionStorage).includes(value)', reviewer)
             browser.close()
 
 
@@ -425,7 +456,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout):
                 held.append((route, route.fetch()))
                 page.evaluate('(count) => { window.fixtureUploadCount = count; }', len(held))
 
-            page.route('**/v1/rpc', defer_upload)
+            page.route('**/v1/{browser/,}rpc', defer_upload)
             metadata.fill(first)
             upload(b'invalid skill archive')
             confirm.check()
@@ -506,7 +537,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout):
             browser_api.expect(confirm).not_to_be_checked()
             assert submitted() == {first}
 
-            page.unroute('**/v1/rpc')
+            page.unroute('**/v1/{browser/,}rpc')
             confirm.check()
             submit.press('Enter')
             browser_api.expect(page.locator('#status')).to_contain_text('submitted for review')
@@ -528,7 +559,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout):
                 held.append(response.json()['result'])
                 route.abort('connectionreset')
 
-            page.route('**/v1/rpc', drop_response)
+            page.route('**/v1/{browser/,}rpc', drop_response)
             confirm.check()
             submit.press('Enter')
             check = form.get_by_role('button', name='Check submission status')
@@ -703,7 +734,7 @@ def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase
                 else:
                     route.continue_()
 
-            page.route(f'{origin}/v1/rpc', hold_request)
+            page.route(f'{origin}/v1/{{browser/,}}rpc', hold_request)
             restore.click()
             page.wait_for_function('() => window.fixtureResponseHeld === true')
             assert restore_button.evaluate('button => button.disabled')
@@ -796,7 +827,7 @@ def test_browser_improvement_draft_requires_discard_confirmation(tmp_path):
                 writes = []
 
                 def record(request):
-                    if request.url.endswith('/v1/rpc') and request.post_data_json.get('method') == 'propose':
+                    if request.url.endswith(('/v1/rpc', '/v1/browser/rpc')) and request.post_data_json.get('method') == 'propose':
                         writes.append(request)
 
                 page.on('request', record)
@@ -876,7 +907,7 @@ def test_browser_review_controls_follow_registry_role(tmp_path):
                     decisions = []
 
                     def record(request):
-                        if request.url.endswith('/v1/rpc') and request.post_data_json.get('method') in {
+                        if request.url.endswith(('/v1/rpc', '/v1/browser/rpc')) and request.post_data_json.get('method') in {
                             'decide_proposal', 'review'
                         }:
                             decisions.append(request)
@@ -1052,7 +1083,7 @@ def test_browser_mobile_release_upload_error_is_visible_and_retryable(tmp_path):
                 accepted.append((response.status, response.json()['ok']))
                 route.abort()
 
-            page.route('**/v1/rpc', lose_submit_response)
+            page.route('**/v1/{browser/,}rpc', lose_submit_response)
             package.set_input_files({'name': 'keep.tar.gz', 'mimeType': 'application/gzip', 'buffer': bundle})
             version.fill('2.1.0')
             confirm.check()

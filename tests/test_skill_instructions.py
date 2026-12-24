@@ -138,7 +138,7 @@ def test_browser_first_pending_and_reviewed_instructions(stored, width):
         calls = []
 
         def record(request):
-            if request.url.endswith("/v1/rpc"):
+            if request.url.endswith("/v1/browser/rpc"):
                 calls.append(request.post_data_json["method"])
 
         page.on("request", record)
@@ -212,7 +212,7 @@ def test_browser_ignores_delayed_instruction_from_previous_selection(stored):
             else:
                 route.continue_()
 
-        page.route(f"{url}/v1/rpc", gate)
+        page.route(f"{url}/v1/browser/rpc", gate)
         connect(page, url, tokens["reader"])
         dialog = page.get_by_role("dialog")
 

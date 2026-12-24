@@ -117,7 +117,7 @@ def test_latest_release_inspection_response_wins(tmp_path):
         connect(page, reviewer)
         page.get_by_role('button', name='View skill').click()
         output = page.locator('.release').filter(has=page.get_by_role('heading', name='1.0.0 · reviewed'))
-        page.route('**/v1/rpc', lambda route: route.continue_())
+        page.route('**/v1/browser/rpc', lambda route: route.continue_())
         # Hold the older compare response while the later details response renders.
         held = []
         def delay(route):
@@ -127,8 +127,8 @@ def test_latest_release_inspection_response_wins(tmp_path):
                 page.evaluate('window.__heldDiff = true')
             else:
                 route.continue_()
-        page.unroute('**/v1/rpc')
-        page.route('**/v1/rpc', delay)
+        page.unroute('**/v1/browser/rpc')
+        page.route('**/v1/browser/rpc', delay)
         output.get_by_role('button', name='Compare to latest reviewed').click()
         page.wait_for_function('() => window.__heldDiff === true', timeout=5000)
         output.get_by_role('button', name='Release details').click()
@@ -163,7 +163,7 @@ def test_decision_success_survives_queue_read_failure_and_retries_without_writin
                 if requests['queue'] == 1:
                     return route.fulfill(status=503, json={'ok': False, 'message': 'injected queue failure'})
             return route.continue_()
-        page.route('**/v1/rpc', fail_queue)
+        page.route('**/v1/browser/rpc', fail_queue)
         page.get_by_role('button', name='Open agent review').click()
         details = page.locator('details').filter(has=page.get_by_text('Approve and publish globally', exact=True))
         details.locator('summary').click()

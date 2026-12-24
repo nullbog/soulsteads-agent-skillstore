@@ -11,10 +11,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 import sys
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 
 from . import __version__
 from .errors import (
@@ -31,6 +35,10 @@ from .store import LocalStore, now, read_json, write_json
 from .agent_library import AgentLibrary, actor_id
 
 MAX_BODY = 40 * 1024 * 1024
+BROWSER_PATH = '/v1/browser/'
+BROWSER_COOKIE_PREFIX = 'skillstore_session_'
+BROWSER_TTL = 8 * 60 * 60
+MAX_BROWSER_SESSIONS = 1024
 
 # method -> (access, allowed parameter names)
 METHODS = {
@@ -172,26 +180,94 @@ class Handler(BaseHTTPRequestHandler):
         if not self.quiet:
             sys.stderr.write("%s %s\n" % (now(), fmt % args))
 
-    def _send(self, status: int, payload: dict) -> None:
+    def _send(self, status: int, payload: dict, *, cookie: str | None = None) -> None:
         body = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        if cookie is not None:
+            self.send_header('Set-Cookie', cookie)
         self.end_headers()
         self.wfile.write(body)
 
-    def _actor(self) -> dict | None:
+    def _bearer_digest(self) -> str | None:
         header = self.headers.get("Authorization", "")
         if not header:
             return None
         if not header.startswith("Bearer "):
             raise PermissionDenied("unsupported Authorization scheme")
-        entry = load_tokens(self.store.root).get(_hash(header[7:].strip()))
+        return _hash(header[7:].strip())
+
+    def _token_actor(self, digest: str) -> dict:
+        entry = load_tokens(self.store.root).get(digest)
         if not entry:
             raise PermissionDenied("unknown or revoked access token")
         return {"actor": entry["actor"], "kind": entry["kind"], "authenticated": True,
                 'tracked_operator': entry.get('tracked_operator') is True}
+
+    def _actor(self) -> dict | None:
+        digest = self._bearer_digest()
+        return self._token_actor(digest) if digest else None
+
+    def _browser_cookie(self, selector: str) -> str:
+        try:
+            cookie = SimpleCookie(self.headers.get('Cookie', '')).get(BROWSER_COOKIE_PREFIX + selector)
+        except CookieError:
+            return ''
+        return cookie.value if cookie else ''
+
+    def _set_browser_cookie(self, selector: str, value: str, max_age: int) -> str:
+        return (f'{BROWSER_COOKIE_PREFIX}{selector}={value}; Path={BROWSER_PATH}; '
+                f'Secure; HttpOnly; SameSite=Strict; Max-Age={max_age}')
+
+    def _browser_request(self, action: str) -> None:
+        # Every browser request needs a non-simple header. No CORS access is granted.
+        selector = self.headers.get('X-Skillstore-Session')
+        if not selector or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin':
+            raise PermissionDenied('this action requires a same-origin browser request')
+        if action == 'session':
+            digest = self._bearer_digest()
+            if selector != 'connect' or not digest:
+                raise PermissionDenied('an access token is required to connect')
+            self._token_actor(digest)
+            key, selector = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
+            with self.browser_lock:
+                now_seconds = monotonic()
+                for old_key, (_, _, expiry) in list(self.browser_sessions.items()):
+                    if expiry <= now_seconds:
+                        del self.browser_sessions[old_key]
+                if len(self.browser_sessions) >= MAX_BROWSER_SESSIONS:
+                    del self.browser_sessions[next(iter(self.browser_sessions))]
+                self.browser_sessions[key] = (selector, digest, now_seconds + BROWSER_TTL)
+            self._send(200, {'ok': True, 'selector': selector},
+                       cookie=self._set_browser_cookie(selector, key, BROWSER_TTL))
+            return
+
+        if not re.fullmatch(r'[A-Za-z0-9_-]{32}', selector):
+            raise PermissionDenied('invalid browser session selector')
+        # Read the complete RPC before checking its authority. Receiving a body
+        # can block while this session expires, signs out, or loses its grant.
+        rpc = self._read_rpc() if action == 'rpc' else None
+        key = self._browser_cookie(selector)
+        with self.browser_lock:
+            lease = self.browser_sessions.get(key)
+            if lease and lease[0] == selector:
+                if action == 'logout' or lease[2] <= monotonic():
+                    del self.browser_sessions[key]
+            else:
+                lease = None
+        if action == 'logout':
+            self._send(200, {'ok': True}, cookie=self._set_browser_cookie(selector, '', 0))
+            return
+        try:
+            if lease is None or lease[2] <= monotonic():
+                raise PermissionDenied('browser session expired')
+            actor = self._token_actor(lease[1])
+        except PermissionDenied:
+            self._send(401, {'ok': False, 'message': 'Session ended. Connect again.'})
+            return
+        self._rpc(actor, *rpc)
 
     def do_GET(self):
         from . import web
@@ -215,31 +291,42 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
+            if self.path in (BROWSER_PATH + 'session', BROWSER_PATH + 'logout', BROWSER_PATH + 'rpc'):
+                self._browser_request(self.path.removeprefix(BROWSER_PATH))
+                return
             if self.path != "/v1/rpc":
                 raise NotFound("use POST /v1/rpc")
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > MAX_BODY:
-                raise UsageError("request body missing or too large")
-            try:
-                request = json.loads(self.rfile.read(length))
-                method, params = request["method"], request.get("params") or {}
-                if not isinstance(params, dict):
-                    raise TypeError
-            except (ValueError, KeyError, TypeError):
-                raise UsageError('body must be JSON: {"method": "...", "params": {...}}')
+            method, params = self._read_rpc()
             actor = self._actor()
             if actor is None and self.require_token_for_read:
                 raise PermissionDenied("this store requires an access token")
-            self._send(200, {"ok": True, "result": dispatch(self.store, method, params, actor)})
+            self._rpc(actor, method, params)
         except SkillstoreError as exc:
             self._send(HTTP_STATUS.get(type(exc), 500), exc.to_dict())
         except Exception as exc:  # never leak a traceback to clients
             sys.stderr.write(f"{now()} internal error: {exc!r}\n")
             self._send(500, {"ok": False, "error": "error", "message": "internal server error"})
 
+    def _read_rpc(self) -> tuple[str, dict]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > MAX_BODY:
+            raise UsageError("request body missing or too large")
+        try:
+            request = json.loads(self.rfile.read(length))
+            method, params = request["method"], request.get("params") or {}
+            if not isinstance(params, dict):
+                raise TypeError
+        except (ValueError, KeyError, TypeError):
+            raise UsageError('body must be JSON: {"method": "...", "params": {...}}')
+        return method, params
+
+    def _rpc(self, actor: dict | None, method: str, params: dict) -> None:
+        self._send(200, {"ok": True, "result": dispatch(self.store, method, params, actor)})
+
 
 def make_server(store_root: str, host: str = "127.0.0.1", port: int = 0, require_token_for_read: bool = False, quiet: bool = False):
-    handler = type("BoundHandler", (Handler,), {"store": LocalStore(store_root), "require_token_for_read": require_token_for_read, "quiet": quiet})
+    handler = type("BoundHandler", (Handler,), {"store": LocalStore(store_root), "require_token_for_read": require_token_for_read, "quiet": quiet,
+                                               "browser_sessions": {}, "browser_lock": Lock()})
     return ThreadingHTTPServer((host, port), handler)
 
 

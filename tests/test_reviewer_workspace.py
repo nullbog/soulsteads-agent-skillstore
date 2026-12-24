@@ -206,17 +206,19 @@ def test_browser_reviewer_administration_queue_context_and_fresh_write_authoriza
             page.get_by_label('Search review queue').fill('global-review')
             page.get_by_role('button', name='Open release review', exact=True).click()
             page.locator('#detail-content summary', has_text='Approve release').click()
-            revoke_tokens(store.root, 'reviewer')
-            form = page.locator('#detail-content details[open]')
-            form.get_by_label('Confirm this registry change').check()
-            form.get_by_role('button', name='Approve release').click()
-            browser_api.expect(page.locator('#detail-status')).to_contain_text('Access denied')
-            assert store.release('global-review', '1.1.0')['status'] == 'pending'
-
             page.set_viewport_size({'width': 390, 'height': 844})
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
             page.screenshot(path=str(tmp_path / 'reviewer-administration-mobile.png'), full_page=True)
             assert (tmp_path / 'reviewer-administration-mobile.png').read_bytes().startswith(b'\x89PNG')
+
+            revoke_tokens(store.root, 'reviewer')
+            form = page.locator('#detail-content details[open]')
+            form.get_by_label('Confirm this registry change').check()
+            form.get_by_role('button', name='Approve release').click()
+            browser_api.expect(page.locator('#status')).to_have_text('Session ended. Connect again.')
+            browser_api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_visible()
+            browser_api.expect(administration).not_to_be_visible()
+            assert store.release('global-review', '1.1.0')['status'] == 'pending'
             browser.close()
 
 

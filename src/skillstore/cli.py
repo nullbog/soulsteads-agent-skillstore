@@ -4,8 +4,10 @@ import base64
 import json
 import os
 import sys
+from importlib import metadata
 from pathlib import Path
 
+from . import __version__
 from . import package as pkg
 from .errors import NotFound, SkillstoreError, UsageError
 from .install import Installation
@@ -53,8 +55,17 @@ def git_location(args):
     return os.environ.get("SKILLSTORE_GIT_REPO") or None, os.environ.get("SKILLSTORE_GIT_REMOTE") or None
 
 
+def installed_version():
+    """Use the installed wheel metadata; fall back for an uninstalled checkout."""
+    try:
+        return metadata.version("soulsteads-agent-skillstore")
+    except metadata.PackageNotFoundError:
+        return __version__
+
+
 def parser():
     p = argparse.ArgumentParser(description="Discover and manage agent skills in a local catalog. See docs/usage.md", prog="soulsteads-skillstore")
+    p.add_argument("--version", action="version", version=f"%(prog)s {installed_version()}")
     p.add_argument("--store", default=os.environ.get("SKILLSTORE_STORE"))
     p.add_argument("--actor", default=os.environ.get("SKILLSTORE_ACTOR"))
     p.add_argument("--kind", choices=["human", "agent", "service"], default="human")

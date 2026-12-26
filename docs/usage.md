@@ -144,11 +144,11 @@ Open the registry's HTTPS root URL and enter a Skillstore access token.
   operator can select an agent library. Save a package as a new private revision,
   inspect or download older revisions, restore an older revision as a new one,
   or submit a specific revision for review.
-- **Skill review:** An authorized human reviewer can read, download, and
+- **Agent revision review:** An authorized human reviewer can read, download, and
   decide the submitted snapshot, including a first submission. The
   instruction view reads the exact pinned package. The agent's other
   private revisions stay outside this view.
-- **Administration:** Reviewers can work through pending catalog releases, open
+- **Catalog release review:** Reviewers can work through pending catalog releases, open
   proposals, and submitted agent revisions in one queue. Use **Load more agent
   submissions** to continue through the queue. Search and counts cover only
   loaded agent submissions until the last page. Reviewers can also verify
@@ -173,12 +173,18 @@ The server enforces the same permissions as the CLI. Submission does not confer
 review rights. Each review decision requires explicit confirmation, and the
 server checks reviewer permission again when it receives the decision. Use the
 trusted registry host for access tokens, reviewer policy, and backups. Manage
-local installations with the CLI or MCP, not the registry browser. The UI keeps
-the token in memory only; select **Disconnect** to clear it and the displayed data.
+local installations with the CLI or MCP, not the registry browser. With the Python
+service over HTTPS or on localhost, the dashboard reconnects after a refresh in
+the same tab. It uses a separate HttpOnly cookie for up to eight hours, not a
+saved access token. Select **Disconnect** to end the browser session and clear
+the displayed data. Restarting the service or revoking the access token also ends
+the session. The Rust preview still keeps its bearer connection in memory only.
 
 If your HTTPS reverse proxy restricts requests by path, forward exact matches
 for `/`, `/ui/app.js`, `/ui/app.css`, and `/ui/favicon.svg` alongside the existing
-RPC and health paths. Keep the existing network restrictions and authentication.
+RPC and health paths. For Python browser sessions, also forward POST requests to
+`/v1/browser/session`, `/v1/browser/rpc`, and `/v1/browser/logout` on the same
+origin. Keep the existing network restrictions and authentication.
 
 ## MCP
 

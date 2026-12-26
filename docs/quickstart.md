@@ -16,6 +16,13 @@ isn't on your PATH, follow the printed instruction. No registry, tokens,
 or background service are created by this command. For Homebrew and platform
 packages, see the [release guide](release-channels.md).
 
+For a newer Python build that includes this change, run
+`soulsteads-skillstore --version` (or `skillstore --version`) to check the
+installed package version offline. Neither a registry nor a token is required.
+The published v0.3.0 wheel predates this option; the no-clone installers keep
+using that verified wheel until the next stable release is published. For the
+separate Rust preview, use `soulsteads-skillstore-rust --version`.
+
 ## Start your own registry
 
 To set up the actual private browser catalog and API as a Linux user service,
@@ -124,7 +131,7 @@ agent token from the private file and submit your skill's `.tar.gz` in
 **Global catalog**. Fill in a version and where that exact revision came
 from. This stages the skill for review; it does not install it anywhere.
 
-Disconnect, then connect with the reviewer token. In **Administration**,
+Disconnect, then connect with the reviewer token. In **Catalog release review**,
 open the pending release, read the instructions, and approve or reject
 it. After approval it appears in **Global catalog**, where you can inspect
 and download the reviewed version. Give collaborators their own tokens.

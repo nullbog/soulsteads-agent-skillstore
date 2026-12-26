@@ -82,10 +82,21 @@ def qualify(revision, scratch, system):
         prefix = root / kind
         python = install(prefix, artifact)
         run(python, "-I", "-B", "-c", INSTALLED_CHECK, prefix, cwd=root)
-        binary = next((prefix / "bin" / name for name in ("soulsteads-skillstore", "skillstore")
-                       if (prefix / "bin" / name).is_file()), None)
-        if binary is None:
-            raise RuntimeError("Installed artifact did not provide a Skillstore console script")
+        version = run(
+            python, "-I", "-B", "-c",
+            'from importlib.metadata import version; print(version("soulsteads-agent-skillstore"))',
+            cwd=root, capture=True,
+        ).strip()
+        for name in ("soulsteads-skillstore", "skillstore"):
+            launcher = prefix / "bin" / name
+            if not launcher.is_file():
+                raise RuntimeError(f"Installed {kind} is missing {name}")
+            output = run(launcher, "--version", cwd=root, capture=True,
+                         extra_env={"SKILLSTORE_STORE": str(root / "missing-registry"),
+                                    "SKILLSTORE_TOKEN": ""})
+            if output.strip() != f"soulsteads-skillstore {version}":
+                raise RuntimeError(f"Installed {kind} {name} version does not match package metadata")
+        binary = prefix / "bin/soulsteads-skillstore"
         result = json.loads(run(
             client, "-I", "-B", source / "scripts/qualify_release.py",
             "--skillstore", binary, "--scratch", root, cwd=root, capture=True,

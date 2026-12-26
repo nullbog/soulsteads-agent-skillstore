@@ -277,15 +277,15 @@ async function navigate(next, {focusProposal} = {}) {
   const active = session, version = ++revision;
   const current = () => session === active && version === revision;
   const view = $('view'), status = $('status');
-  view.replaceChildren(el('h2', { catalog: 'Global skill catalog', administration: 'Reviewer administration',
+  view.replaceChildren(el('h2', { catalog: 'Global skill catalog', administration: 'Catalog release review',
     proposals: 'Proposal queue', activity: 'Activity', registry: 'Registry', tracked: 'Agent skills',
-    'tracked-review': 'Submitted skill versions' }[next]));
+    'tracked-review': 'Agent revision review' }[next]));
   status.textContent = '';
   delete status.dataset.tone;
   for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.section === next));
   if (next === 'administration') {
     if (!active.tracked.review) {
-      status.textContent = 'Reviewer administration is not available for this token.';
+      status.textContent = 'Catalog release review is not available for this token.';
       status.dataset.tone = 'error';
       return;
     }
@@ -319,13 +319,20 @@ async function navigate(next, {focusProposal} = {}) {
         status.textContent = `${items.length} ${catalog ? 'skills' : 'proposals'} found.`;
         if (catalog && !items.length) {
           const empty = el('div', null, 'panel card');
-          empty.append(el('h3', q ? 'No matching skills' : 'No reviewed skills yet'),
-            el('p', q ? 'Try a different search, or clear the filters to return to the default catalog.' : 'Submit a skill package, have a reviewer approve the catalog release, then install the reviewed version into an agent home.'),
-            button('Clear filters', () => {
-              form.reset();
-              query.focus();
-              form.requestSubmit(submit);
-            }, 'primary'));
+          const isFiltered = Boolean(q) || filter.checked;
+          if (isFiltered) {
+            empty.append(el('h3', 'No matching skills'),
+              el('p', 'Try a different search, or clear the filters to return to the default catalog.'),
+              button('Clear filters', () => {
+                query.value = '';
+                filter.checked = false;
+                query.focus();
+                form.requestSubmit(submit);
+              }, 'primary'));
+          } else {
+            empty.append(el('h3', 'No reviewed skills yet'),
+              el('p', 'Submit a skill package, have a reviewer approve the catalog release, then install the reviewed version into an agent home.'));
+          }
           grid.append(empty);
         }
         if (!catalog && !items.length) {

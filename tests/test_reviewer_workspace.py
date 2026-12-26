@@ -122,7 +122,7 @@ def test_browser_reviews_and_publishes_first_tracked_release(tmp_path):
             browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
             page = browser.new_page()
             connect_in_browser(page, url, reviewer_token)
-            page.get_by_role('button', name='Administration', exact=True).click()
+            page.get_by_role('button', name='Catalog release review', exact=True).click()
             page.get_by_role('button', name='Open agent review', exact=True).click()
             view = page.locator('#detail-content')
             browser_api.expect(view.get_by_role('heading', name='Package manifest')).to_be_visible(timeout=5000)
@@ -179,11 +179,11 @@ def test_browser_reviewer_administration_queue_context_and_fresh_write_authoriza
             include_unreviewed = page.get_by_label('Include unreviewed')
             assert include_unreviewed.evaluate('input => input.parentElement.firstChild === input')
 
-            administration = page.get_by_role('button', name='Administration', exact=True)
+            administration = page.get_by_role('button', name='Catalog release review', exact=True)
             browser_api.expect(administration).to_be_visible()
             administration.click()
             browser_api.expect(administration).to_have_attribute('aria-pressed', 'true')
-            browser_api.expect(page.get_by_role('heading', name='Reviewer administration')).to_be_visible()
+            browser_api.expect(page.get_by_role('heading', name='Catalog release review', exact=True)).to_be_visible()
             browser_api.expect(page.get_by_role('heading', name='Catalog releases (1)')).to_be_visible()
             browser_api.expect(page.get_by_role('heading', name='Open proposals (1)')).to_be_visible()
             browser_api.expect(page.get_by_role('heading', name='Agent submissions (1)')).to_be_visible()
@@ -206,17 +206,19 @@ def test_browser_reviewer_administration_queue_context_and_fresh_write_authoriza
             page.get_by_label('Search review queue').fill('global-review')
             page.get_by_role('button', name='Open release review', exact=True).click()
             page.locator('#detail-content summary', has_text='Approve release').click()
-            revoke_tokens(store.root, 'reviewer')
-            form = page.locator('#detail-content details[open]')
-            form.get_by_label('Confirm this registry change').check()
-            form.get_by_role('button', name='Approve release').click()
-            browser_api.expect(page.locator('#detail-status')).to_contain_text('Access denied')
-            assert store.release('global-review', '1.1.0')['status'] == 'pending'
-
             page.set_viewport_size({'width': 390, 'height': 844})
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
             page.screenshot(path=str(tmp_path / 'reviewer-administration-mobile.png'), full_page=True)
             assert (tmp_path / 'reviewer-administration-mobile.png').read_bytes().startswith(b'\x89PNG')
+
+            revoke_tokens(store.root, 'reviewer')
+            form = page.locator('#detail-content details[open]')
+            form.get_by_label('Confirm this registry change').check()
+            form.get_by_role('button', name='Approve release').click()
+            browser_api.expect(page.locator('#status')).to_have_text('Session ended. Connect again.')
+            browser_api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_visible()
+            browser_api.expect(administration).not_to_be_visible()
+            assert store.release('global-review', '1.1.0')['status'] == 'pending'
             browser.close()
 
 
@@ -268,7 +270,7 @@ def test_browser_reviewer_administration_applies_each_decision_and_keeps_catalog
             assert reviewer_token not in page.locator('body').inner_text()
             browser_api.expect(page.locator('#status')).to_have_text('2 skills found.')
 
-            administration = page.get_by_role('button', name='Administration', exact=True)
+            administration = page.get_by_role('button', name='Catalog release review', exact=True)
             administration.click()
             browser_api.expect(page.get_by_role('heading', name='Catalog releases (1)')).to_be_visible()
             browser_api.expect(page.get_by_role('heading', name='Open proposals (1)')).to_be_visible()
@@ -405,7 +407,7 @@ def test_administration_search_and_counts_include_later_submission_pages(tmp_pat
                 route.fulfill(status=503, content_type='application/json', body='{}')
 
             page.route('**/rpc', fail_refresh)
-            page.get_by_role('button', name='Administration', exact=True).click()
+            page.get_by_role('button', name='Catalog release review', exact=True).click()
             status = page.locator('#status')
             search = page.get_by_label('Search review queue')
             browser_api.expect(status).to_have_attribute('data-tone', 'error')
@@ -454,7 +456,7 @@ def test_browser_audit_subject_filter_stays_usable_at_tablet_widths(tmp_path):
             page.goto(url)
             page.get_by_label('Skillstore access token').fill(reviewer)
             page.get_by_role('button', name='Connect', exact=True).click()
-            page.get_by_role('button', name='Administration', exact=True).click()
+            page.get_by_role('button', name='Catalog release review', exact=True).click()
             subject = page.get_by_label('Audit subject filter')
             for width in (320, 761, 820, 1024, 1440):
                 page.set_viewport_size({'width': width, 'height': 844})

@@ -123,6 +123,36 @@ def test_browser_operator_visual_contract(tmp_path):
             browser.close()
 
 
+@pytest.mark.skipif(bool(os.getenv('SKILLSTORE_TEST_NATIVE')), reason='browser sessions are supported by the Python service')
+def test_browser_connection_survives_reload_until_disconnect(tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url, api.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+        page = browser.new_page()
+        page.goto(url)
+        page.get_by_label('Skillstore access token').fill(token)
+        page.get_by_role('button', name='Connect', exact=True).click()
+        administration = page.locator('[data-section="administration"]')
+        api.expect(administration).to_be_visible()
+
+        page.reload()
+        api.expect(administration).to_be_visible()
+        api.expect(page.get_by_role('heading', name='Skill catalog')).to_be_visible()
+        api.expect(page.get_by_role('button', name='Connect', exact=True)).not_to_be_visible()
+        assert page.evaluate('document.cookie') == ''
+        assert not page.evaluate('value => JSON.stringify(sessionStorage).includes(value)', token)
+
+        page.get_by_role('button', name='Disconnect').click()
+        api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_enabled()
+        page.reload()
+        api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_visible()
+        api.expect(administration).not_to_be_visible()
+        assert not page.context.cookies()
+        browser.close()
+
+
 def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
@@ -161,6 +191,57 @@ def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path):
             browser_api.expect(include).not_to_be_checked()
             browser_api.expect(query).to_be_focused()
             browser_api.expect(clear).to_have_count(0)
+            browser.close()
+
+
+def test_browser_empty_catalog_and_named_review_queues(tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    tokens = [(False, add_token(store.root, 'reader')), (True, add_token(store.root, 'reviewer'))]
+    with browser_server(store.root) as url:
+        with api.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+            for reviewer, token in tokens:
+                page = browser.new_page(viewport={'width': 390, 'height': 844})
+                page.set_default_timeout(5000)
+                page.goto(url)
+                api.expect(page.get_by_text(
+                    'Use an agent token to submit and install skills.', exact=False)).to_be_visible()
+                api.expect(page.get_by_text(
+                    'Use a reviewer token to approve catalog releases and agent revisions.', exact=False)).to_be_visible()
+                page.get_by_label('Skillstore access token').fill(token)
+                page.get_by_role('button', name='Connect', exact=True).click()
+                api.expect(page.get_by_role('heading', name='No reviewed skills yet', exact=True)).to_be_visible()
+                api.expect(page.get_by_text(
+                    'Submit a skill package, have a reviewer approve the catalog release, then install the reviewed version into an agent home.',
+                    exact=True)).to_be_visible()
+                api.expect(page.get_by_role('button', name='Clear filters', exact=True)).to_have_count(0)
+                query = page.get_by_label('Name or description')
+                include = page.get_by_label('Include unreviewed')
+                include.check()
+                page.get_by_role('button', name='Apply filters', exact=True).click()
+                api.expect(page.get_by_role('heading', name='No matching skills', exact=True)).to_be_visible()
+                page.get_by_role('button', name='Clear filters', exact=True).click()
+                api.expect(page.get_by_role('heading', name='No reviewed skills yet', exact=True)).to_be_visible()
+                api.expect(query).to_have_value('')
+                api.expect(include).not_to_be_checked()
+                nav = page.get_by_role('navigation', name='Registry sections')
+                for label, section in (
+                    ('Catalog release review', 'administration'),
+                    ('Agent revision review', 'tracked-review'),
+                ):
+                    button = nav.get_by_role('button', name=label, exact=True)
+                    if reviewer:
+                        api.expect(button).to_be_visible()
+                        button.click()
+                        api.expect(button).to_have_attribute('aria-pressed', 'true')
+                        api.expect(page.get_by_role('heading', name=label, exact=True)).to_be_visible()
+                        api.expect(nav.get_by_role('button', name='Global catalog', exact=True)).to_have_attribute(
+                            'aria-pressed', 'false')
+                    else:
+                        api.expect(button).to_have_count(0)
+                        api.expect(nav.locator(f'[data-section="{section}"]')).to_be_hidden()
+                page.close()
             browser.close()
 
 
@@ -225,7 +306,8 @@ def test_browser_review_and_withdraw(tmp_path):
             form.get_by_role('button', name='Withdraw release').click()
             browser_api.expect(page.locator('#status')).to_have_text('Registry updated.')
             assert store.release('sample-skill', '1.0.0')['status'] == 'withdrawn'
-            assert page.evaluate('Object.keys(localStorage).length + Object.keys(sessionStorage).length') == 0
+            assert page.evaluate('localStorage.length') == 0
+            assert not page.evaluate('value => JSON.stringify(sessionStorage).includes(value)', reviewer)
             browser.close()
 
 
@@ -425,7 +507,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout):
                 held.append((route, route.fetch()))
                 page.evaluate('(count) => { window.fixtureUploadCount = count; }', len(held))
 
-            page.route('**/v1/rpc', defer_upload)
+            page.route('**/v1/{browser/,}rpc', defer_upload)
             metadata.fill(first)
             upload(b'invalid skill archive')
             confirm.check()
@@ -506,7 +588,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout):
             browser_api.expect(confirm).not_to_be_checked()
             assert submitted() == {first}
 
-            page.unroute('**/v1/rpc')
+            page.unroute('**/v1/{browser/,}rpc')
             confirm.check()
             submit.press('Enter')
             browser_api.expect(page.locator('#status')).to_contain_text('submitted for review')
@@ -528,7 +610,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout):
                 held.append(response.json()['result'])
                 route.abort('connectionreset')
 
-            page.route('**/v1/rpc', drop_response)
+            page.route('**/v1/{browser/,}rpc', drop_response)
             confirm.check()
             submit.press('Enter')
             check = form.get_by_role('button', name='Check submission status')
@@ -574,7 +656,7 @@ def test_browser_restores_private_revision_as_new(tmp_path):
             token_field.fill(operator_key)
             connect.click()
             library.click()
-            browser_api.expect(nav.get_by_role('button', name='Skill review')).to_have_count(0)
+            browser_api.expect(nav.get_by_role('button', name='Agent revision review', exact=True)).to_have_count(0)
             page.get_by_label('Agent ID', exact=True).fill('browser-agent')
             page.get_by_role('button', name='Open agent library').click()
             page.get_by_role('button', name='Show revisions').click()
@@ -631,12 +713,12 @@ def test_browser_restores_private_revision_as_new(tmp_path):
             connect.click()
             browser_api.expect(nav).to_be_visible()
             browser_api.expect(library).to_have_count(0)
-            browser_api.expect(nav.get_by_role('button', name='Skill review')).to_have_count(0)
+            browser_api.expect(nav.get_by_role('button', name='Agent revision review', exact=True)).to_have_count(0)
             disconnect.click()
 
             token_field.fill(add_token(store.root, 'reviewer'))
             connect.click()
-            nav.get_by_role('button', name='Skill review').click()
+            nav.get_by_role('button', name='Agent revision review', exact=True).click()
             browser_api.expect(library).to_have_count(0)
             ticket = page.locator('article').filter(has=page.get_by_role('heading', name='sample-skill 2.0.0'))
             browser_api.expect(ticket.get_by_text('browser-agent · revision 1 · submitted by browser-agent')).to_be_visible()
@@ -703,7 +785,7 @@ def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase
                 else:
                     route.continue_()
 
-            page.route(f'{origin}/v1/rpc', hold_request)
+            page.route(f'{origin}/v1/{{browser/,}}rpc', hold_request)
             restore.click()
             page.wait_for_function('() => window.fixtureResponseHeld === true')
             assert restore_button.evaluate('button => button.disabled')
@@ -796,7 +878,7 @@ def test_browser_improvement_draft_requires_discard_confirmation(tmp_path):
                 writes = []
 
                 def record(request):
-                    if request.url.endswith('/v1/rpc') and request.post_data_json.get('method') == 'propose':
+                    if request.url.endswith(('/v1/rpc', '/v1/browser/rpc')) and request.post_data_json.get('method') == 'propose':
                         writes.append(request)
 
                 page.on('request', record)
@@ -876,7 +958,7 @@ def test_browser_review_controls_follow_registry_role(tmp_path):
                     decisions = []
 
                     def record(request):
-                        if request.url.endswith('/v1/rpc') and request.post_data_json.get('method') in {
+                        if request.url.endswith(('/v1/rpc', '/v1/browser/rpc')) and request.post_data_json.get('method') in {
                             'decide_proposal', 'review'
                         }:
                             decisions.append(request)
@@ -1052,7 +1134,7 @@ def test_browser_mobile_release_upload_error_is_visible_and_retryable(tmp_path):
                 accepted.append((response.status, response.json()['ok']))
                 route.abort()
 
-            page.route('**/v1/rpc', lose_submit_response)
+            page.route('**/v1/{browser/,}rpc', lose_submit_response)
             package.set_input_files({'name': 'keep.tar.gz', 'mimeType': 'application/gzip', 'buffer': bundle})
             version.fill('2.1.0')
             confirm.check()

@@ -124,9 +124,11 @@ def test_owner_review_feedback_is_visible_and_tracks_confirmed_state(library_sit
 
         assert revoke_tokens(tmp_path / 'registry', 'qa-agent') == 1
         send_review_request(form, '1.2.2')
-        expect(receipt).to_have_text('Revision 1, version 1.2.2: Access denied. Check your token and role.')
-        expect(receipt).to_be_in_viewport()
-        expect(submit).to_be_focused()
+        expect(page.locator('#status')).to_have_text('Session ended. Connect again.')
+        expect(page.get_by_role('button', name='Connect', exact=True)).to_be_visible()
+        expect(form).to_have_count(0)
+        page.reload()
+        expect(page.get_by_role('button', name='Connect', exact=True)).to_be_enabled()
         assert reviewer._call('tracked_reviews') == []
         browser.close()
 
@@ -155,7 +157,7 @@ def test_owner_review_lost_receipt_needs_an_explicit_exact_retry(library_site, t
             else:
                 route.continue_()
 
-        page.route('**/v1/rpc', drop_first_response)
+        page.route('**/v1/browser/rpc', drop_first_response)
         send_review_request(form, '1.2.0')
         expect(form.get_by_role('status')).to_contain_text('submission could not be confirmed')
         expect(form.get_by_role('status')).to_be_in_viewport()
@@ -196,7 +198,7 @@ def test_review_receipt_keeps_keyboard_focus_visible_at_narrow_widths(
             else:
                 route.continue_()
 
-        page.route('**/v1/rpc', outage)
+        page.route('**/v1/browser/rpc', outage)
         send_review_request(form, submitted)
         button = form.get_by_role('button', name='Submit for global review')
         receipt = form.get_by_role('status')
@@ -306,7 +308,7 @@ def test_successful_save_keeps_cards_and_offers_read_only_refresh_on_list_failur
             else:
                 route.continue_()
 
-        page.route('**/v1/rpc', fail_followup)
+        page.route('**/v1/browser/rpc', fail_followup)
         upload_update(page, 'revision two')
         page.get_by_role('button', name='Retry library refresh').wait_for()
         assert skill_card(page).get_by_role('heading', name='private-demo').is_visible()

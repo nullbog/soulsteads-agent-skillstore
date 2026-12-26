@@ -3,7 +3,7 @@
 The Skillstore Sync plugin saves enrolled skills from Hermes or OpenClaw to the
 agent's private Skillstore library. A save includes `SKILL.md` and the skill's
 supporting files. A separate per-skill setting sends the next changed revision
-to **Skill review** with the version you choose. A reviewer can inspect the
+to **Agent revision review** with the version you choose. A reviewer can inspect the
 exact revision and decide whether to release it.
 
 ## Prepare the registry and profile
